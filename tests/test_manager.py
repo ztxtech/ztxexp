@@ -59,6 +59,34 @@ def test_exclude_completed_only_filters_succeeded(tmp_path):
     assert configs == [{"lr": 0.01, "model": "base"}]
 
 
+def test_exclude_completed_skips_corrupt_run_json(tmp_path, caplog):
+    """单个 run.json 损坏只跳过该 run，不能让整次筛选失败。"""
+    _write_run(tmp_path, "run_ok", RUN_STATUS_SUCCEEDED, {"lr": 0.001, "model": "tiny"})
+
+    broken = tmp_path / "run_broken"
+    create_dir(broken)
+    save_json({"lr": 0.01, "model": "base"}, broken / "config.json")
+    # 模拟写入中断留下的半文件：截断的 JSON 无法解析。
+    (broken / "run.json").write_text('{"schema_version": 2, "statu', encoding="utf-8")
+
+    with caplog.at_level("WARNING", logger="ztxexp.utils"):
+        configs = (
+            ExpManager()
+            .variants(
+                [
+                    {"lr": 0.001, "model": "tiny"},
+                    {"lr": 0.01, "model": "base"},
+                ]
+            )
+            .exclude_completed(tmp_path)
+            .build()
+        )
+
+    # 完好的 run 仍被正确排除，损坏的 run 未被误判为已完成。
+    assert configs == [{"lr": 0.01, "model": "base"}]
+    assert any("run_broken" in record.getMessage() for record in caplog.records)
+
+
 def test_config_equality_requires_same_keyset(tmp_path):
     # completed config intentionally misses one key.
     _write_run(tmp_path, "run_ok", RUN_STATUS_SUCCEEDED, {"lr": 0.001})

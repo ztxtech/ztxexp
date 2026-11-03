@@ -28,6 +28,9 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import psutil
 
+# 模块级日志器：面向“跳过损坏文件”这类可恢复告警，避免库代码直接 print。
+logger = logging.getLogger(__name__)
+
 
 def _json_default(value: Any) -> Any:
     """JSON 序列化兜底转换器。
@@ -134,34 +137,54 @@ def save_json(data: dict[str, Any], file_path: str | Path, indent: int = 2) -> N
 
     Args:
         data: 目标字典。
-        file_path: 输出路径。
+        file_path: 输出路径。父目录不存在时自动创建。
         indent: 缩进空格数。
 
     Returns:
         None
+
+    Notes:
+        序列化后的内容先写入同目录临时文件并落盘，再以 ``os.replace`` 覆盖目标，
+        因此写入中断或序列化失败都不会留下被截断的旧文件（``run.json`` 的完整性
+        依赖该保证）。``ensure_ascii=False``，非 ASCII 字符按 UTF-8 原样写入。
+
+    Raises:
+        TypeError: ``data`` 中含无法 JSON 序列化的对象且 ``_json_default`` 未覆盖时。
+        OSError: 目标目录不可写或临时文件创建失败时。
     """
-    path = Path(file_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=indent, default=_json_default)
+    save_json_atomic(data, file_path, indent=indent)
 
 
-def load_json(file_path: str | Path) -> dict[str, Any] | None:
+def load_json(file_path: str | Path, *, skip_invalid: bool = False) -> dict[str, Any] | None:
     """读取 JSON 字典文件。
 
     Args:
         file_path: 文件路径。
+        skip_invalid: 为 ``True`` 时，把“无法解析的 JSON”视作缺失处理：记录一条
+            warning 并返回 None，而不是抛异常。用于批量聚合场景——单个 run 的
+            ``run.json`` 损坏不应中断对其余 run 的扫描。
 
     Returns:
         dict[str, Any] | None:
             - 文件存在且顶层为 dict 时返回字典；
-            - 文件不存在或顶层非 dict 时返回 None。
+            - 文件不存在或顶层非 dict 时返回 None；
+            - ``skip_invalid=True`` 且文件内容损坏时返回 None。
+
+    Raises:
+        json.JSONDecodeError: ``skip_invalid=False`` 且文件内容不是合法 JSON 时抛出。
+        UnicodeDecodeError: ``skip_invalid=False`` 且文件不是合法 UTF-8 时抛出。
     """
     path = Path(file_path)
     if not path.exists():
         return None
-    with open(path, "r", encoding="utf-8") as handle:
-        data = json.load(handle)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        if not skip_invalid:
+            raise
+        logger.warning("跳过无法解析的 JSON 文件 %s: %s", path, exc)
+        return None
     if isinstance(data, dict):
         return data
     return None
@@ -284,7 +307,12 @@ def format_time_delta(seconds: float) -> str:
 
 
 def utc_now_iso() -> str:
-    """返回当前 UTC 时间的 ISO8601 字符串。"""
+    """返回当前 UTC 时间的 ISO8601 字符串。
+
+    Returns:
+        str: 带时区偏移的 ISO8601 文本，例如 ``'2026-01-01T08:00:00+00:00'``；
+        调用方需要可排序的文件名片段时应自行替换 ``':'``。
+    """
     return datetime.now(timezone.utc).isoformat()
 
 
@@ -582,10 +610,11 @@ def write_text_atomic(
     Args:
         file_path: 目标文件路径。
         text: 文本内容。
-        encoding: 文本编码。
+        encoding: 文本编码；写入用的临时文件也使用该编码。
 
-    Returns:
-        None
+    Raises:
+        OSError: 目标目录无法创建、写入失败或 ``os.replace`` 失败时抛出；
+            抛出后目标文件保持原内容，临时文件会被尽力删除。
 
     Notes:
         实现方式为“同目录临时文件写入完成后 ``os.replace`` 覆盖目标”。

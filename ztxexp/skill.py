@@ -1,7 +1,8 @@
-"""Skill integration helpers for ztxexp CLI.
+"""ztxexp CLI 的技能集成辅助函数。
 
-This module manages first-party skill installation/removal workflows.
-The default built-in skill is ``ztx-exp-manager``.
+负责内置技能 ``ztx-exp-manager`` 的安装、更新与卸载：写入 ``SKILL.md`` 与
+``agents/openai.yaml``，并用标记文件记录"这份目录由 ztxexp 管理"，
+从而避免误删或覆盖用户自建目录。整个模块不依赖 argparse，便于单元测试。
 """
 
 from __future__ import annotations
@@ -46,11 +47,20 @@ class SkillOperationResult:
 
     @property
     def changed(self) -> bool:
-        """Return whether any target changed."""
+        """返回是否有任一目标目录发生了实际变化。
+
+        Returns:
+            所有子结果 ``changed`` 的逻辑或；``--dry-run`` 时"将会变化"也算 ``True``。
+        """
         return any(item.changed for item in self.results)
 
     def summary_lines(self) -> list[str]:
-        """Build human-readable summary lines."""
+        """把各目标目录的处理结果整理成逐行输出。
+
+        Returns:
+            每个目标一行，格式为
+            ``target=<目录>, action=<动作>, changed=<bool>[, note=<说明>]``。
+        """
         lines = []
         for item in self.results:
             suffix = f", note={item.message}" if item.message else ""
@@ -61,7 +71,17 @@ class SkillOperationResult:
 
 
 def resolve_project_root(project_root: str | Path | None) -> Path:
-    """Resolve project root path and validate existence."""
+    """把用户传入的项目根目录解析为绝对路径并校验其存在。
+
+    Args:
+        project_root: 相对或绝对路径；``None`` 表示当前工作目录。
+
+    Returns:
+        展开 ``~`` 并解析符号链接后的绝对路径。
+
+    Raises:
+        ValueError: 路径存在但不是目录，或路径不存在。
+    """
     root = Path.cwd() if project_root is None else Path(project_root)
     root = root.expanduser().resolve()
     if root.exists() and not root.is_dir():
@@ -72,7 +92,19 @@ def resolve_project_root(project_root: str | Path | None) -> Path:
 
 
 def resolve_skill_targets(project_root: Path, target_mode: SkillTargetMode) -> list[Path]:
-    """Resolve concrete skill target directories from target mode."""
+    """把目标模式展开为具体的技能安装目录列表。
+
+    Args:
+        project_root: 已校验的项目根目录。
+        target_mode: ``"skills"`` -> ``skills/ztx-exp-manager``；
+            ``"codex"`` -> ``.codex/skills/ztx-exp-manager``；``"both"`` -> 两者。
+
+    Returns:
+        待处理的目录列表（可能尚未创建）。
+
+    Raises:
+        ValueError: ``target_mode`` 不受支持。
+    """
     if target_mode not in SUPPORTED_SKILL_TARGETS:
         raise ValueError(f"unsupported target mode: {target_mode}")
 
@@ -87,7 +119,16 @@ def resolve_skill_targets(project_root: Path, target_mode: SkillTargetMode) -> l
 
 
 def choose_target_mode_interactive(max_attempts: int = 3) -> SkillTargetMode:
-    """Prompt user to choose skill install target mode.
+    """交互式询问用户要把技能安装到哪个目录。
+
+    Args:
+        max_attempts: 允许输入无效的最大次数。
+
+    Returns:
+        用户选定的 ``"skills"``/``"codex"``/``"both"``。
+
+    Raises:
+        ValueError: 连续 ``max_attempts`` 次输入无效。
 
     Args:
         max_attempts: Maximum invalid retries.
@@ -114,7 +155,17 @@ def choose_target_mode_interactive(max_attempts: int = 3) -> SkillTargetMode:
 
 
 def render_skill_markdown(language: SkillLanguage = "bilingual") -> str:
-    """Render built-in ``ztx-exp-manager`` skill markdown content."""
+    """渲染内置 ``ztx-exp-manager`` 技能的 SKILL.md 全文。
+
+    Args:
+        language: ``"zh"``/``"en"``/``"bilingual"``；双语时中英正文以 ``---`` 分隔。
+
+    Returns:
+        含 YAML frontmatter（name/description）与正文的完整 Markdown。
+
+    Raises:
+        ValueError: ``language`` 不受支持。
+    """
     if language not in SUPPORTED_SKILL_LANGUAGES:
         raise ValueError(f"unsupported language: {language}")
 
@@ -200,7 +251,12 @@ def render_skill_markdown(language: SkillLanguage = "bilingual") -> str:
 
 
 def render_openai_yaml() -> str:
-    """Render first-party `agents/openai.yaml` metadata."""
+    """渲染 ``agents/openai.yaml`` 适配元数据。
+
+    Returns:
+        固定内容的 YAML 文本（display_name / short_description / default_prompt），
+        不随语言变化。
+    """
     return (
         "display_name: ztx-exp-manager\n"
         "short_description: Build and govern ML/LLM experiment workflows with ztxexp.\n"
@@ -211,20 +267,52 @@ def render_openai_yaml() -> str:
 
 
 def show_skill(language: SkillLanguage = "bilingual") -> str:
-    """Preview built-in skill markdown content."""
+    """预览技能 Markdown 内容，不读写文件。
+
+    Args:
+        language: 目标语言。
+
+    Returns:
+        与 ``init_skill`` 将要写入的 SKILL.md 完全一致的文本。
+
+    Raises:
+        ValueError: ``language`` 不受支持。
+    """
     return render_skill_markdown(language=language)
 
 
 def is_interactive_terminal() -> bool:
-    """Return whether both stdin and stdout are interactive terminals."""
+    """判断当前是否运行在可交互终端中。
+
+    Returns:
+        标准输入与标准输出均为 TTY 时为 ``True``；CI、重定向或管道下为 ``False``，
+        调用方据此决定是询问用户还是退回默认值。
+    """
     return bool(sys.stdin.isatty() and sys.stdout.isatty())
 
 
 def _marker_path(target_dir: Path) -> Path:
+    """返回技能目标目录下的受管标记文件路径。
+
+    Args:
+        target_dir: 技能安装目录。
+
+    Returns:
+        ``<target_dir>/.ztxexp-skill.json`` 一类固定名称的路径（不保证存在）。
+    """
     return target_dir / SKILL_MARKER_FILENAME
 
 
 def _load_json(path: Path) -> dict[str, object] | None:
+    """读取 JSON 文件，任何读取或解析失败都视为"没有标记"。
+
+    Args:
+        path: 待读取的文件路径。
+
+    Returns:
+        解析出的字典；文件不存在、内容非 UTF-8、不是合法 JSON 或顶层不是对象时
+        返回 ``None``，让调用方走"未受管"分支，而不是让 CLI 直接崩掉。
+    """
     try:
         data = utils.load_json(path)
     except Exception:
@@ -233,6 +321,15 @@ def _load_json(path: Path) -> dict[str, object] | None:
 
 
 def _is_managed_target(target_dir: Path) -> bool:
+    """判断目标目录是否由 ``ztxexp init-skill`` 安装。
+
+    Args:
+        target_dir: 技能安装目录。
+
+    Returns:
+        标记文件中 ``skill_name`` 与 ``installed_by`` 同时匹配内置技能时为 ``True``；
+        标记缺失或字段不匹配时为 ``False``（调用方据此拒绝覆盖/删除用户自建目录）。
+    """
     marker = _load_json(_marker_path(target_dir))
     if marker is None:
         return False
@@ -243,12 +340,30 @@ def _is_managed_target(target_dir: Path) -> bool:
 
 
 def _read_text(path: Path) -> str:
+    """读取文本文件，不存在时返回空串。
+
+    Args:
+        path: 待读取的文件路径。
+
+    Returns:
+        UTF-8 解码后的内容；文件不存在时返回 ``""``，使"新建"与"更新"可以共用
+        diff 逻辑。
+    """
     if not path.exists():
         return ""
     return path.read_text(encoding="utf-8")
 
 
 def _dump_marker(language: SkillLanguage, installed_at: str) -> str:
+    """生成受管标记文件内容。
+
+    Args:
+        language: 本次安装使用的语言，后续 ``init-skill`` 据此判断是否需要重写。
+        installed_at: UTC 时间戳字符串，由调用方生成以便同批目标共用同一时刻。
+
+    Returns:
+        带缩进、含中文原样字符、以换行结尾的 JSON 文本。
+    """
     payload = {
         "skill_name": SKILL_NAME,
         "installed_by": "ztxexp init-skill",
@@ -266,7 +381,22 @@ def init_skill(
     dry_run: bool = False,
     force: bool = False,
 ) -> SkillOperationResult:
-    """Install/update built-in skill into one or more target directories."""
+    """在目标目录中安装或更新内置技能文件。
+
+    Args:
+        project_root: 项目根目录，``None`` 表示当前工作目录。
+        target_mode: 安装位置，见 ``resolve_skill_targets``。
+        language: SKILL.md 语言。
+        dry_run: 为 ``True`` 时不写盘，``action`` 前缀变成 ``would_``。
+        force: 为 ``True`` 时允许覆盖没有受管标记的已有目录。
+
+    Returns:
+        ``SkillOperationResult``，每个目标目录一条子结果，``action`` 取
+        create/update/unchanged/skipped_unmanaged（dry-run 时加 ``would_`` 前缀）。
+
+    Raises:
+        ValueError: 项目根目录非法、``target_mode`` 或 ``language`` 不受支持。
+    """
     root = resolve_project_root(project_root)
     targets = resolve_skill_targets(root, target_mode)
 
@@ -363,7 +493,24 @@ def remove_skill(
     dry_run: bool = False,
     force: bool = False,
 ) -> SkillOperationResult:
-    """Remove installed built-in skill from one or more target directories."""
+    """从目标目录中删除已安装的内置技能。
+
+    Args:
+        project_root: 项目根目录，``None`` 表示当前工作目录。
+        target_mode: 待删除的位置，缺省为 ``"both"``。
+        dry_run: 为 ``True`` 时只返回将执行的动作，不真正删除。
+        force: 为 ``True`` 时即使目录没有受管标记也删除。
+
+    Returns:
+        ``SkillOperationResult``，每个目标一条子结果，``action`` 取
+        removed/not_found/skipped_unmanaged（dry-run 时加 ``would_`` 前缀）。
+
+    Raises:
+        ValueError: 项目根目录非法或 ``target_mode`` 不受支持。
+
+    副作用:
+        非 dry-run 时用 ``shutil.rmtree`` 整目录删除 ``<target>``，只应作用于受管目录。
+    """
     root = resolve_project_root(project_root)
     targets = resolve_skill_targets(root, target_mode)
 

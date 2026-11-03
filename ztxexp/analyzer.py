@@ -43,6 +43,17 @@ class ResultAnalyzer:
     """
 
     def __init__(self, results_path: str | Path):
+        """记录结果根目录并确认其存在。
+
+        Args:
+            results_path: 结果根目录；其下每个子目录被视为一次 run。
+                这里只做 ``Path`` 转换，不 ``resolve``，因此相对路径按
+                进程当前工作目录解释。
+
+        Raises:
+            FileNotFoundError: 目录不存在时在构造阶段即抛出，避免后续每个
+                读取方法各自处理“目录缺失”。
+        """
         self.results_path = Path(results_path)
         if not self.results_path.exists():
             raise FileNotFoundError(f"Results path does not exist: {self.results_path}")
@@ -194,13 +205,14 @@ class ResultAnalyzer:
                 - ``metrics`` 必须是 ``dict`` 且值可转为 ``float``。
 
         Notes:
-            无效行会被跳过，不会抛出异常中断整个读取流程。
+            无效行会被跳过，不会抛出异常中断整个读取流程；``run.json`` 无法解析的
+            run 目录同样跳过并记录 warning，其余 run 的事件照常返回。
         """
         events: list[MetricEvent] = []
         target_statuses = set(statuses) if statuses is not None else None
 
         for run_dir in utils.get_subdirectories(self.results_path):
-            run_meta = utils.load_json(run_dir / "run.json")
+            run_meta = utils.load_json(run_dir / "run.json", skip_invalid=True)
             if not run_meta:
                 continue
             if run_meta.get("schema_version") != RUN_SCHEMA_VERSION:
@@ -275,7 +287,7 @@ class ResultAnalyzer:
         target_statuses = set(statuses) if statuses is not None else None
 
         for run_dir in utils.get_subdirectories(self.results_path):
-            run_meta = utils.load_json(run_dir / "run.json")
+            run_meta = utils.load_json(run_dir / "run.json", skip_invalid=True)
             if not run_meta:
                 continue
             if run_meta.get("schema_version") != RUN_SCHEMA_VERSION:
@@ -476,19 +488,24 @@ class ResultAnalyzer:
             metrics_filename: 指标文件名。
 
         Returns:
-            dict[str, Any] | None: 合并记录；若目录不符合 v2 协议则返回 None。
+            dict[str, Any] | None: 合并记录；若目录不符合 v2 协议或 ``run.json``
+                无法解析，则返回 None（该 run 在批量读取中被跳过）。
+
+        Notes:
+            JSON 损坏只影响当前 run：调用方按“返回 None 即跳过”处理，不中断
+            其余 run 的读取。
         """
-        run_meta = utils.load_json(run_dir / "run.json")
+        run_meta = utils.load_json(run_dir / "run.json", skip_invalid=True)
         if not run_meta:
             return None
         if run_meta.get("schema_version") != RUN_SCHEMA_VERSION:
             return None
 
-        config = utils.load_json(run_dir / "config.json") or {}
+        config = utils.load_json(run_dir / "config.json", skip_invalid=True) or {}
         if not isinstance(config, dict):
             return None
 
-        metrics = utils.load_json(run_dir / metrics_filename) or {}
+        metrics = utils.load_json(run_dir / metrics_filename, skip_invalid=True) or {}
         if not isinstance(metrics, dict):
             metrics = {}
 
@@ -504,7 +521,17 @@ class ResultAnalyzer:
         record_tags: Any,
         target_tags: dict[str, str] | list[str],
     ) -> bool:
-        """判断标签是否匹配。"""
+        """判断单条记录的标签是否满足过滤条件。
+
+        Args:
+            record_tags: 记录自带的标签，来自 ``run.json``；类型不受控，
+                可能是 dict、list 或缺失（``None``）。
+            target_tags: 过滤条件；dict 语义为“逐键等值”，list 语义为“全部包含”。
+
+        Returns:
+            bool: 满足条件为 ``True``；类型不匹配或键值不符为 ``False``，
+                不会为类型异常而抛出。
+        """
         if isinstance(target_tags, dict):
             if not isinstance(record_tags, dict):
                 return False

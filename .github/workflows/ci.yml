@@ -1,5 +1,6 @@
 name: CI
 
+# 触发规则：main 主干验证 + 所有 PR 预检。tag 触发的发布走 publish.yml，不在这里。
 on:
   push:
     branches:
@@ -7,7 +8,58 @@ on:
   pull_request:
 
 jobs:
+  # 静态检查：ruff 的结果与解释器版本无关，固定单版本跑一次即可，不必进矩阵。
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: |
+          python -m pip install --upgrade pip
+          pip install "ruff>=0.6"
+
+      - name: Ruff check
+        run: ruff check .
+
+  # 单元测试：requires-python 已声明为 >=3.10，矩阵覆盖声明支持的全部版本，
+  # 避免出现"声明支持但从未验证"的版本。
+  # 3.10 腿会稳定显示 1 skipped：test_version_bump_consistency 用 3.11 才有的
+  # tomllib 读 pyproject.toml，按设计走 importorskip。版本一致性由 3.11/3.12/3.13
+  # 三条腿校验；发布时另由 publish.yml 调用 scripts/check_release.py，做含 tag 的
+  # 三方两两校验（测试覆盖的 pyproject↔包内版本只是其中一对）。
   test:
+    name: test (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Pytest
+        run: pytest
+
+  # 文档：--strict 会把告警（坏链接、缺失页面等）升级为失败，防止文档坏引用合入。
+  docs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,19 +75,59 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,docs]"
 
-      - name: Ruff
-        run: ruff check .
-
-      - name: Pytest
-        run: pytest
-
       - name: Build docs
         env:
+          # 构建时会打两条与文档内容无关的告示，分别来自两个包，开关也不同，所以两个都设：
+          # - mkdocs-material 9.x 在导入时往 stderr 写"Material 生命周期结束、迁移 Zensical"，
+          #   由它自己的 NO_MKDOCS_2_WARNING 关闭；
+          # - properdocs 是被 mkdocs-gen-files / mkdocs-literate-nav 传递装进来的，
+          #   只要跑的是 mkdocs 可执行文件就写"换成 ProperDocs"那一段，由 DISABLE_MKDOCS_2_WARNING 关闭。
+          # 两者都不影响 --strict 的判定（不是 WARNING 级别的构建告警），设了只是让 CI 日志干净。
           NO_MKDOCS_2_WARNING: "1"
+          DISABLE_MKDOCS_2_WARNING: "true"
         run: mkdocs build --strict
 
-      - name: Build package
+  # 打包：产出 sdist + wheel，先在当前环境做 twine check，
+  # 再在新建的干净 venv 里只装 wheel 做冒烟，确保"装得上、导得进、CLI 能跑"。
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install "build>=1.2" "twine>=5.0"
+
+      - name: Build sdist and wheel
         run: python -m build
 
       - name: Twine check
         run: twine check dist/*
+
+      # 干净 venv 冒烟：不依赖仓库根目录的源码，只认轮子里的内容，
+      # 能提前发现漏打包模块、console_scripts 未注册等问题。
+      # 工作目录切到 runner.temp：否则当前目录（仓库根）会先进 sys.path，
+      # import ztxexp 命中的是源码目录而不是刚装好的 wheel，冒烟就白做了。
+      - name: Wheel smoke test
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv ztxexp-smoke
+          ztxexp-smoke/bin/python -m pip install --upgrade pip
+          ztxexp-smoke/bin/python -m pip install "${GITHUB_WORKSPACE}"/dist/*.whl
+          ztxexp-smoke/bin/python -c \
+            "import ztxexp; print('import ztxexp OK, version:', ztxexp.__version__)"
+          ztxexp-smoke/bin/ztxexp --help
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error

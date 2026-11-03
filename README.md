@@ -246,9 +246,9 @@ analyzer.to_csv("./results_demo/summary.csv", sort_by=["model", "lr"])
 
 文档中可直接复制代码：
 
-- [示例模板库导航](examples-lib/index.md)
-- [模板索引表](examples-lib/catalog.md)
-- [场景复制矩阵](examples-lib/matrix.md)
+- [示例模板库导航](https://ztxexp.readthedocs.io/zh-cn/latest/examples-lib/)
+- [模板索引表](https://ztxexp.readthedocs.io/zh-cn/latest/examples-lib/catalog/)
+- [场景复制矩阵](https://ztxexp.readthedocs.io/zh-cn/latest/examples-lib/matrix/)
 
 ## 常见坑
 
@@ -274,22 +274,24 @@ analyzer.to_csv("./results_demo/summary.csv", sort_by=["model", "lr"])
 
 推荐先看用户手册，再查 API：
 
-- [用户手册（开发流程与产物协议）](user-manual.zh.md)
-- [Vibe Coding 指南（Agent 场景配置）](vibe-coding.zh.md)
-- [API 参考（函数与类型签名）](reference/)
+- [用户手册（开发流程与产物协议）](https://ztxexp.readthedocs.io/zh-cn/latest/user-manual.zh/)
+- [Vibe Coding 指南（Agent 场景配置）](https://ztxexp.readthedocs.io/zh-cn/latest/vibe-coding.zh/)
+- [发布流程（版本号、tag 与 PyPI 发布）](https://ztxexp.readthedocs.io/zh-cn/latest/release.zh/)
+- [API 参考（函数与类型签名）](https://ztxexp.readthedocs.io/zh-cn/latest/reference/ztxexp/)
 
-本地入口：
+文档站源码与构建：
 
-- 生成脚本：[`scripts/gen_ref_pages.py`](https://github.com/ztxtech/ztxexp/blob/main/scripts/gen_ref_pages.py)
-- 模板文档：`examples-lib/`（由 `examples/template_library` 自动生成）
-- 构建产物：`docs/index.html` 与 `docs/reference/`（构建后生成）
+- 页面源码在 `docs_src/`；`docs/` 只是 `mkdocs build` 的静态产物，已忽略提交，不要把它当文档源手工改。
+- 首页 `index.md` 由本 README 自动生成，`reference/` 与 `examples-lib/` 由 [`scripts/gen_ref_pages.py`](https://github.com/ztxtech/ztxexp/blob/main/scripts/gen_ref_pages.py) 在构建时生成，仓库里没有对应的 Markdown 文件。
+- 模板库页面来自 `examples/template_library`；该目录不在 sdist/wheel 里，构建环境缺少它时站点会显示说明页，而不是直接构建失败。
+- 构建时依赖会往终端打两条升级告示（`mkdocs-material` 的 EOL 提示、`properdocs` 的 MkDocs 2 提示），都是上游包自己的噪音，不影响构建结果；想关掉可以加 `NO_MKDOCS_2_WARNING=1 DISABLE_MKDOCS_2_WARNING=true`，两个变量分别对应这两条。
 
 常用命令：
 
 ```bash
 pip install -e ".[docs]"
-NO_MKDOCS_2_WARNING=1 mkdocs build --strict
-NO_MKDOCS_2_WARNING=1 mkdocs serve
+mkdocs build --strict
+mkdocs serve
 # 或使用脚本：sh mk.sh build / sh mk.sh serve
 ```
 

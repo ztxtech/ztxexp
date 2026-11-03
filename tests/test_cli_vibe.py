@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-import tomllib
+import pytest
 
 import ztxexp
 from ztxexp.cli import build_parser
@@ -35,7 +36,9 @@ def test_init_vibe_reuse_existing_agents_filename(tmp_path):
     target.write_text("custom\n", encoding="utf-8")
 
     result = init_vibe(project_root=tmp_path)
-    assert result.target_file == target.resolve()
+    # macOS/Windows 的默认文件系统大小写不敏感，``agents.md`` 与 ``AGENTS.md``
+    # 会命中同一个目录项，因此这里比较“是否同一个文件”而不是字符串路径。
+    assert os.path.samefile(result.target_file, target.resolve())
     assert START_MARKER in target.read_text(encoding="utf-8")
 
 
@@ -144,8 +147,11 @@ def test_python_m_ztxexp_entrypoint():
 
 
 def test_version_bump_consistency():
+    # tomllib 是 3.11 才有的标准库；测试矩阵含 3.10，缺失时跳过而不是让整个文件收集失败。
+    tomllib = pytest.importorskip("tomllib")
     repo_root = Path(__file__).resolve().parents[1]
     pyproject_path = repo_root / "pyproject.toml"
     parsed = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.0.3"
-    assert ztxexp.__version__ == "1.0.3"
+    # 版本号只在一处维护：测试校验 pyproject.toml 与包内 __version__ 一致，
+    # 避免每次发版都要改测试常量。
+    assert parsed["project"]["version"] == ztxexp.__version__

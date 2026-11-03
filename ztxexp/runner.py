@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import platform as py_platform
 import socket
 import subprocess
@@ -40,6 +41,9 @@ from ztxexp.constants import (
 from ztxexp.tracking import JsonlTracker, MlflowTracker, Tracker, WandbTracker
 from ztxexp.types import RunContext, RunMetadata, RunSummary
 
+# 模块级日志器，供库代码输出告警，避免直接 print 污染调用方的 stdout。
+logger = logging.getLogger(__name__)
+
 # 单次实验函数契约：输入 RunContext，输出 dict 或 None。
 ExperimentFn = Callable[[RunContext], dict[str, Any] | None]
 
@@ -60,18 +64,39 @@ class SkipRun(Exception):
 
 
 def _utc_now_iso() -> str:
-    """获取当前 UTC 时间（ISO8601 字符串）。"""
+    """获取当前 UTC 时间（ISO8601 字符串）。
+
+    Returns:
+        str: 带时区偏移的 ISO8601 文本，直接复用 ``utils.utc_now_iso``，
+            保证进程内外时间格式一致。
+    """
     return utils.utc_now_iso()
 
 
 def _new_run_id() -> str:
-    """生成 run_id。"""
+    """生成新的 run ID。
+
+    Returns:
+        str: 形如 ``20260101_080000_1a2b3c4d`` 的字符串；时间部分只精确到
+            秒，后 8 位十六进制随机后缀避免同秒内碰撞。该 ID 同时用作结果
+            子目录名，因此不再包含其它分隔符。
+    """
     timestamp = time.strftime("%Y%m%d_%H%M%S")
     return f"{timestamp}_{uuid.uuid4().hex[:8]}"
 
 
 def _run_payload(run_id: str, status: str) -> dict[str, Any]:
-    """构造 run.json 初始结构。"""
+    """构造 ``run.json`` 的初始结构。
+
+    Args:
+        run_id: 本次 run 的 ID，直接写入 payload。
+        status: 初始状态，运行中传入 ``RUN_STATUS_RUNNING``。
+
+    Returns:
+        dict[str, Any]: 包含 ``schema_version`` 与全部标准字段的字典；尚未
+            产生的字段（结束时间、耗时、错误信息、标签等）填 ``None`` 或 0，
+            由 ``_execute_single_run`` 在结束时回填。
+    """
     now = _utc_now_iso()
     return {
         "schema_version": RUN_SCHEMA_VERSION,
@@ -92,13 +117,35 @@ def _run_payload(run_id: str, status: str) -> dict[str, Any]:
 
 
 def _write_error_log(run_dir: Path, stack_trace: str) -> None:
-    """将堆栈写入 ``error.log``。"""
+    """将堆栈写入 ``error.log``。
+
+    Args:
+        run_dir: 该 run 的结果目录，须已存在。
+        stack_trace: ``traceback.format_exc()`` 产出的完整堆栈文本。
+
+    Side Effects:
+        覆盖写入 ``<run_dir>/error.log``，不追加；仅记录最后一次失败。
+    """
     with open(run_dir / "error.log", "w", encoding="utf-8") as handle:
         handle.write(stack_trace)
 
 
 def _failure_record_from_exception(exc: Exception) -> dict[str, Any]:
-    """构造“运行前失败”记录。"""
+    """构造“运行前失败”记录。
+
+    用于进程池/joblib 在任务真正开始前就失败的场景，此时没有 run 目录，
+    因此记录不含路径信息。
+
+    Args:
+        exc: 捕获到的异常，只取类名与字符串描述。
+
+    Returns:
+        dict[str, Any]: ``run_id`` 以 ``unstarted_`` 为前缀，``status`` 为
+            ``RUN_STATUS_FAILED``，``retry_count`` 固定为 0。
+
+    Side Effects:
+        纯内存构造，不创建目录、不写文件。
+    """
     return {
         "run_id": f"unstarted_{uuid.uuid4().hex[:8]}",
         "status": RUN_STATUS_FAILED,
@@ -109,7 +156,16 @@ def _failure_record_from_exception(exc: Exception) -> dict[str, Any]:
 
 
 def _get_git_commit() -> str | None:
-    """读取当前仓库 commit。"""
+    """读取当前仓库的 HEAD commit。
+
+    Returns:
+        str | None: 完整 commit 哈希；``git`` 不可用、不在仓库内、命令返回
+            非零或输出为空时返回 ``None``。
+
+    Side Effects:
+        启动一次 ``git rev-parse HEAD`` 子进程；所有异常都被吞掉，调用方
+        不会因元数据采集失败而中断实验。
+    """
     try:
         proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -126,7 +182,15 @@ def _get_git_commit() -> str | None:
 
 
 def _normalize_seed(value: Any) -> int | None:
-    """归一化 seed 值。"""
+    """把配置里的 seed 归一化为整数。
+
+    Args:
+        value: 原始值，可能是 ``None``、``int``、``float`` 或字符串。
+
+    Returns:
+        int | None: 转换成功返回整数（浮点按 ``int()`` 截断），``None`` 或
+            无法转换时返回 ``None``，表示不记录 seed。
+    """
     if value is None:
         return None
     try:
@@ -140,7 +204,25 @@ def _collect_run_metadata(
     metadata: RunMetadata | None,
     attempt: int,
 ) -> RunMetadata:
-    """采集并补全运行元数据。"""
+    """采集并补全运行元数据。
+
+    用户显式提供的字段一律保留，只补齐空缺项：尝试次数每次覆盖，其余
+    （git commit、Python 版本、平台、主机名、启动命令、数据集版本、seed）
+    仅在为空时采集，因此重试时不会重复执行外部命令。
+
+    Args:
+        config: 已写入 ``config.json`` 的配置副本，用于回填
+            ``dataset_version``/``data_version`` 与 ``seed``。
+        metadata: 调用方传入的元数据；``None`` 时新建一份；其它映射或对象
+            会经 ``utils.as_plain_dict`` 转成 ``RunMetadata``。
+        attempt: 本次尝试序号，从 1 开始，直接覆盖到返回对象上。
+
+    Returns:
+        RunMetadata: 深拷贝后的元数据对象；修改它不会影响调用方传入的对象。
+
+    Side Effects:
+        可能触发一次 ``git rev-parse`` 子进程、读取 ``sys.argv`` 与主机名。
+    """
     merged = copy.deepcopy(metadata) if metadata is not None else RunMetadata()
     if not isinstance(merged, RunMetadata):
         merged = RunMetadata(**utils.as_plain_dict(merged))
@@ -163,7 +245,17 @@ def _collect_run_metadata(
 
 
 def _is_retryable(exc: Exception, retry_on: Sequence[str]) -> bool:
-    """判断异常是否可重试。"""
+    """判断异常是否命中重试白名单。
+
+    Args:
+        exc: 运行阶段抛出的异常。
+        retry_on: 允许重试的异常类名集合，如 ``("Exception",)``。
+
+    Returns:
+        bool: 白名单含 ``"Exception"`` 时恒为 ``True``；否则按异常 MRO 中的
+            类名匹配，因此写父类名（如 ``OSError``）也能匹配其子类异常，
+            但拼写必须与类名完全一致。
+    """
     if "Exception" in retry_on:
         return True
     class_names = {klass.__name__ for klass in type(exc).mro()}
@@ -174,7 +266,21 @@ def _build_trackers(
     tracker_specs: list[dict[str, Any]] | None,
     trackers: list[Tracker] | None,
 ) -> list[Tracker]:
-    """构造追踪器实例列表。"""
+    """把追踪器声明实例化为追踪器对象。
+
+    Args:
+        tracker_specs: 字符串声明列表，每项为
+            ``{"type": "jsonl"|"mlflow"|"wandb", "kwargs": {...}}``。
+        trackers: 已实例化的追踪器，直接复用。
+
+    Returns:
+        list[Tracker]: 实例在前、声明实例化结果在后；``type`` 不在支持列表
+            中的声明被静默忽略，不会抛错。
+
+    Raises:
+        ImportError: 目标追踪器依赖缺失（如未安装 ``mlflow``）时由对应构造
+            函数抛出，这里不做捕获。
+    """
     built = list(trackers or [])
 
     for spec in tracker_specs or []:
@@ -192,7 +298,17 @@ def _build_trackers(
 
 
 def _safe_tracker_start(trackers: list[Tracker], ctx: RunContext, meta: RunMetadata) -> None:
-    """安全执行 on_run_start 回调。"""
+    """逐个执行追踪器的 ``on_run_start``，失败不影响实验。
+
+    Args:
+        trackers: 待启动的追踪器列表；空列表时立即返回。
+        ctx: 当前 run 的上下文，同时用于取 ``logger``。
+        meta: 运行元数据。
+
+    Side Effects:
+        调用外部追踪器回调；单个追踪器抛出的异常被吞掉并记 warning，
+        保证追踪失败不会阻断实验执行。
+    """
     for tracker in trackers:
         try:
             tracker.on_run_start(ctx, meta)
@@ -201,7 +317,17 @@ def _safe_tracker_start(trackers: list[Tracker], ctx: RunContext, meta: RunMetad
 
 
 def _safe_tracker_end(trackers: list[Tracker], ctx: RunContext, summary: dict[str, object]) -> None:
-    """安全执行 on_run_end 回调。"""
+    """逐个执行追踪器的 ``on_run_end``，失败不影响结果落盘。
+
+    Args:
+        trackers: 待结束的追踪器列表；空列表时立即返回。
+        ctx: 当前 run 的上下文，同时用于取 ``logger``。
+        summary: 已写入 ``events.jsonl`` 的结束摘要（run_id、status 等）。
+
+    Side Effects:
+        调用外部追踪器回调；异常被吞掉并记 warning。调用点位于写文件之后，
+        因此追踪器失败不会影响 ``run.json`` 的最终状态。
+    """
     for tracker in trackers:
         try:
             tracker.on_run_end(ctx, summary)
@@ -210,7 +336,17 @@ def _safe_tracker_end(trackers: list[Tracker], ctx: RunContext, summary: dict[st
 
 
 def _append_event(run_dir: Path, event: dict[str, Any]) -> None:
-    """向 events.jsonl 追加事件。"""
+    """向该 run 的 ``events.jsonl`` 追加一条事件。
+
+    Args:
+        run_dir: 该 run 的结果目录，须已存在。
+        event: 事件字典；由调用方负责带上 ``event``、``run_id``、
+            ``timestamp`` 字段。
+
+    Side Effects:
+        追加一行 JSON，不影响已有内容；目录或写权限异常由
+        ``utils.append_jsonl`` 直接抛出。
+    """
     utils.append_jsonl(run_dir / "events.jsonl", event)
 
 
@@ -224,7 +360,40 @@ def _execute_single_run(
     tracker_specs: list[dict[str, Any]] | None = None,
     trackers: list[Tracker] | None = None,
 ) -> dict[str, Any]:
-    """执行单个实验并写入标准产物。"""
+    """执行单个实验，并把标准产物落到独立 run 目录。
+
+    该函数是顺序与并行模式共用的执行单元，也是进程池的入口，因此参数必须
+    可 pickle。执行流程：建目录 → 写 ``config.json``/``run.json``/``meta.json``
+    → 启动追踪器 → 按 ``max_attempts`` 重试执行 ``exp_function`` → 无论成败
+    在 ``finally`` 中回填 ``run.json`` 终态、追写结束事件、结束追踪器。
+
+    Args:
+        config: 单次实验配置，落盘前深拷贝，运行期修改不会回写调用方数据。
+        exp_function: 实验函数，接收 ``RunContext``，可返回结果字典；返回
+            ``None`` 视为不产生 ``metrics``。
+        results_root: 结果根目录，每个 run 在其下新建子目录。
+        metadata: 运行元数据模板；每次尝试都会拷贝并覆盖 ``attempt``。
+        max_attempts: 最大尝试次数，小于 1 时按 1 处理。
+        retry_on: 可重试的异常类名集合，见 :func:`_is_retryable`。
+        tracker_specs: 字符串形式的追踪器声明。
+        trackers: 已实例化的追踪器；并行模式下应为 ``None``。
+
+    Returns:
+        dict[str, Any]: 汇总记录，含 ``run_id``、``status``（succeeded/failed/
+            skipped）、``error_type``、``error_message``、``retry_count``。
+
+    Raises:
+        OSError: 结果目录无法创建或标准文件写入失败时抛出；这类错误发生在
+            重试循环之外，因此不会写入 ``run.json`` 终态。
+        Exception: 追踪器构造阶段（``_build_trackers``）的异常按原样向上
+            抛出；实验函数自身的异常不会外抛，而是记录为 failed。
+
+    Side Effects:
+        创建 ``<results_root>/<run_id>/{artifacts,checkpoints}``，写入
+        ``config.json``、``run.json``、``meta.json``、``run.log``、
+        ``events.jsonl``、``metrics.jsonl``，失败时还会写 ``error.log``；
+        结束时移除该 run 的日志 handler，避免文件句柄泄漏。
+    """
     started = time.time()
     run_id = _new_run_id()
     run_dir = Path(results_root) / run_id
@@ -410,6 +579,22 @@ class ExpRunner:
         results_root: str | Path,
         exp_function: ExperimentFn | None = None,
     ):
+        """初始化执行器并准备结果根目录。
+
+        Args:
+            configs: 配置列表，每项一份实验参数；构造时逐项浅拷贝，之后修改
+                传入的字典不会影响执行器。
+            results_root: 结果根目录，构造时即创建（含父目录），每个 run 在
+                其下新建子目录。
+            exp_function: 默认实验函数，可被 :meth:`run` 的同名参数覆盖；
+                ``None`` 时要求调用 :meth:`run` 时给出。
+
+        Raises:
+            OSError: 结果根目录无法创建时抛出（权限不足、路径被占用等）。
+
+        Side Effects:
+            创建 ``results_root`` 目录，重复构造指向同一目录是安全的。
+        """
         self.configs = [dict(config) for config in configs]
         self.results_root = Path(results_root)
         self.exp_function = exp_function
@@ -452,7 +637,9 @@ class ExpRunner:
             RunSummary: 本次批量执行汇总（成功/失败/跳过计数与耗时）。
 
         Raises:
-            ValueError: 未提供 ``exp_function`` 或 ``mode`` 不合法时抛出。
+            ValueError: 未提供 ``exp_function``、``mode`` 不合法时抛出；此外
+                ``mode='dynamic'`` 且 ``cpu_threshold`` 不在 ``(0, 100]`` 区间
+                时抛出。
 
         Notes:
             - ``exp_fn`` 返回 ``dict`` 时自动写入 ``metrics.json``；
@@ -474,6 +661,14 @@ class ExpRunner:
             workers = num_workers
         if dynamic_cpu_threshold is not None:
             cpu_threshold = dynamic_cpu_threshold
+
+        # dynamic 模式按 CPU 使用率决定是否提交新任务：阈值 <= 0 会让提交条件
+        # 永假、在途任务数为 0，循环陷入空转；> 100 则等价于不设阈值，失去调度
+        # 意义。其余模式不消费该参数，越界值保持原有“静默忽略”行为，不下探收紧。
+        if mode == "dynamic" and not 0 < cpu_threshold <= 100:
+            raise ValueError(
+                f"cpu_threshold 必须位于 (0, 100] 区间，当前为 {cpu_threshold!r}。"
+            )
 
         experiment = exp_function or self.exp_function
         if experiment is None:
@@ -516,7 +711,7 @@ class ExpRunner:
             ]
         elif mode == "process_pool":
             if trackers:
-                print("Live tracker instances are ignored in process_pool mode.")
+                logger.warning("Live tracker instances are ignored in process_pool mode.")
             records = self._run_process_pool(
                 exp_function=experiment,
                 workers=workers,
@@ -527,7 +722,7 @@ class ExpRunner:
             )
         elif mode == "joblib":
             if trackers:
-                print("Live tracker instances are ignored in joblib mode.")
+                logger.warning("Live tracker instances are ignored in joblib mode.")
             records = self._run_joblib(
                 exp_function=experiment,
                 workers=workers,
@@ -538,7 +733,7 @@ class ExpRunner:
             )
         elif mode == "dynamic":
             if trackers:
-                print("Live tracker instances are ignored in dynamic mode.")
+                logger.warning("Live tracker instances are ignored in dynamic mode.")
             records = self._run_dynamic(
                 exp_function=experiment,
                 workers=workers,
@@ -565,7 +760,25 @@ class ExpRunner:
         retry_on: tuple[str, ...],
         tracker_specs: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """使用 ProcessPoolExecutor 并行执行。"""
+        """用 ``ProcessPoolExecutor`` 并行执行全部配置。
+
+        Args:
+            exp_function: 实验函数，需可 pickle；追踪器实例无法跨进程，
+                因此只传 ``tracker_specs``。
+            workers: 进程数，即 ``max_workers``；调用方已保证 ``>= 1``。
+            metadata: 运行元数据模板，逐个 run 拷贝使用。
+            max_attempts: 单个 run 的最大尝试次数。
+            retry_on: 可重试的异常类名集合。
+            tracker_specs: 字符串形式的追踪器声明，在每个子进程内实例化。
+
+        Returns:
+            list[dict[str, Any]]: 每个 run 一条记录；顺序按完成顺序
+                （``as_completed``），不是配置顺序。
+
+        Side Effects:
+            启动子进程池；子进程异常被转成失败记录（``unstarted_`` 前缀），
+            不向上抛出，因此进程池模式下 ``run`` 总能拿到汇总。
+        """
         records: list[dict[str, Any]] = []
         with ProcessPoolExecutor(max_workers=workers) as executor:
             future_map = {
@@ -598,7 +811,27 @@ class ExpRunner:
         retry_on: tuple[str, ...],
         tracker_specs: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """使用 joblib 并行执行。"""
+        """用 joblib 并行执行全部配置。
+
+        Args:
+            exp_function: 实验函数，需可 pickle。
+            workers: 并行数，传给 ``n_jobs``。
+            metadata: 运行元数据模板。
+            max_attempts: 单个 run 的最大尝试次数。
+            retry_on: 可重试的异常类名集合。
+            tracker_specs: 字符串形式的追踪器声明。
+
+        Returns:
+            list[dict[str, Any]]: 每个 run 一条记录，顺序与 ``self.configs``
+                一致（joblib 保序返回）。
+
+        Raises:
+            ImportError: 本模块在文件顶部硬导入 joblib，未安装时导入
+                ``ztxexp.runner`` 即失败，构造执行器这一步就会报错。
+
+        Side Effects:
+            启动本地进程；``prefer="processes"``，因此不依赖线程安全的全局状态。
+        """
         try:
             return Parallel(n_jobs=workers, prefer="processes")(
                 delayed(_execute_single_run)(
@@ -626,7 +859,26 @@ class ExpRunner:
         retry_on: tuple[str, ...],
         tracker_specs: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """动态调度执行（实验特性）。"""
+        """动态调度执行（实验特性）：按 CPU 占用决定是否继续投放任务。
+
+        Args:
+            exp_function: 实验函数，需可 pickle。
+            workers: 同时在途的最大进程数。
+            cpu_threshold: CPU 占用上限（百分比），超过后暂停投放；调用方
+                已校验其位于 ``(0, 100]``。
+            metadata: 运行元数据模板。
+            max_attempts: 单个 run 的最大尝试次数。
+            retry_on: 可重试的异常类名集合。
+            tracker_specs: 字符串形式的追踪器声明。
+
+        Returns:
+            list[dict[str, Any]]: 每个 run 一条记录，顺序按完成顺序，可能与
+                配置顺序不同。
+
+        Side Effects:
+            持续用 psutil 采样系统 CPU；等待条件不满足时短暂休眠，直到队列
+            清空且无在途任务；子进程异常同样被转成失败记录。
+        """
         pending = deque(self.configs)
         in_flight: dict[Any, dict[str, Any]] = {}
         records: list[dict[str, Any]] = []
@@ -676,7 +928,22 @@ class ExpRunner:
         total: int,
         duration_sec: float,
     ) -> RunSummary:
-        """将执行记录聚合为 ``RunSummary``。"""
+        """把执行记录聚合为 ``RunSummary``。
+
+        Args:
+            records: 各 run 的汇总记录；同一次运行内 ``run_id`` 唯一。
+            total: 本次应执行的 run 总数（取配置条数）。
+            duration_sec: 整批执行的墙钟耗时，单位秒，已四舍五入到微秒。
+
+        Returns:
+            RunSummary: 含 ``total``、``succeeded``、``failed``、``skipped``
+                与 ``duration_sec`` 的统计对象；计数按 ``status`` 字段累加，
+                未识别的状态既不计入成功也不计入失败。
+
+        Notes:
+            纯统计，不读写文件；``total`` 由调用方给出，因此记录缺失时
+            各状态计数之和可能小于 ``total``。
+        """
         succeeded = sum(1 for record in records if record.get("status") == RUN_STATUS_SUCCEEDED)
         failed = sum(1 for record in records if record.get("status") == RUN_STATUS_FAILED)
         skipped = sum(1 for record in records if record.get("status") == RUN_STATUS_SKIPPED)

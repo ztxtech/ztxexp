@@ -137,3 +137,52 @@ def test_retry_call_success_and_failure():
 
     with pytest.raises(RuntimeError):
         utils.retry_call(lambda: (_ for _ in ()).throw(RuntimeError("x")), max_attempts=2)
+
+
+def test_save_json_writes_and_overwrites_atomically(tmp_path):
+    """``save_json`` 应先序列化再原子替换目标文件。"""
+    path = tmp_path / "nested" / "run.json"
+    utils.save_json({"status": "running"}, path)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"status": "running"}
+
+    utils.save_json({"status": "succeeded", "score": 0.9}, path)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"status": "succeeded", "score": 0.9}
+    # 原子写完成后不应残留同目录临时文件。
+    assert list(path.parent.glob(f".{path.name}.*.tmp")) == []
+
+
+def test_save_json_failure_keeps_previous_file(tmp_path, monkeypatch):
+    """替换阶段失败时，旧文件必须完整保留且临时文件被清理。"""
+    path = tmp_path / "run.json"
+    utils.save_json({"status": "succeeded"}, path)
+    original = path.read_text(encoding="utf-8")
+
+    def _raise(*_args, **_kwargs):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(utils.os, "replace", _raise)
+    with pytest.raises(OSError):
+        utils.save_json({"status": "failed"}, path)
+
+    assert path.read_text(encoding="utf-8") == original
+    assert list(path.parent.glob(f".{path.name}.*.tmp")) == []
+
+
+def test_load_json_skip_invalid(tmp_path, caplog):
+    """``skip_invalid=True`` 时损坏 JSON 只告警并返回 None。"""
+    path = tmp_path / "run.json"
+    path.write_text('{"status": "succ', encoding="utf-8")
+
+    with caplog.at_level("WARNING", logger="ztxexp.utils"):
+        assert utils.load_json(path, skip_invalid=True) is None
+    assert any("run.json" in record.getMessage() for record in caplog.records)
+
+    with pytest.raises(json.JSONDecodeError):
+        utils.load_json(path)
+
+    # 非 UTF-8 内容同样按损坏处理，而不是把 UnicodeDecodeError 抛给调用方。
+    binary = tmp_path / "run_bad_encoding.json"
+    binary.write_bytes(b'{"note": "\xff"}')
+    assert utils.load_json(binary, skip_invalid=True) is None
+    with pytest.raises(UnicodeDecodeError):
+        utils.load_json(binary)

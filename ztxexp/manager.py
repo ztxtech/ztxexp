@@ -71,6 +71,20 @@ class ExpManager:
     """
 
     def __init__(self, base_config: argparse.Namespace | Mapping[str, Any] | None = None):
+        """初始化配置集合与修饰器列表。
+
+        起始状态只有一份基础配置，之后的 ``grid`` / ``variants`` /
+        ``random_search`` 都在该列表上迭代扩展，因此顺序会影响结果条数。
+
+        Args:
+            base_config: 基础配置；``None`` 视为空字典，``Namespace`` 会先经
+                ``_namespace_to_dict`` 转成普通 dict 再复制，调用方后续修改
+                原对象不会影响本实例。
+
+        Side Effects:
+            仅初始化内存状态，不读写文件系统；排除已完成实验要到 ``build``
+            阶段才访问 ``results_path``。
+        """
         base = {} if base_config is None else _namespace_to_dict(base_config)
         self._configs: list[ConfigDict] = [base]
         self._modifiers: list[Modifier] = []
@@ -103,7 +117,7 @@ class ExpManager:
         for base_config in self._configs:
             for combo in combos:
                 next_config = copy.deepcopy(base_config)
-                for key, value in zip(keys, combo):
+                for key, value in zip(keys, combo, strict=False):
                     next_config[key] = value
                 expanded.append(next_config)
 
@@ -180,7 +194,7 @@ class ExpManager:
         for base_config in self._configs:
             for _ in range(n_trials):
                 next_config = copy.deepcopy(base_config)
-                for key, values in zip(keys, value_lists):
+                for key, values in zip(keys, value_lists, strict=False):
                     if not values:
                         continue
                     next_config[key] = rng.choice(values)
@@ -233,6 +247,8 @@ class ExpManager:
             仅将满足以下条件的 run 视为“已完成”：
             1) ``run.json.schema_version == RUN_SCHEMA_VERSION``；
             2) ``run.json.status == succeeded``。
+            扫描时无法解析的 ``run.json`` / ``config.json``（例如写入中断留下的
+            半文件）会记一条 warning 后被跳过，不影响其余 run 的判定。
         """
         self._exclude_completed_root = Path(results_root)
         self._exclude_ignore_keys = set(ignore_keys or [])
@@ -303,22 +319,50 @@ class ExpManager:
     # ---- v0.1 兼容别名 ----
 
     def add_grid_search(self, param_grid: Mapping[str, Sequence[Any]]) -> "ExpManager":
-        """``grid`` 的兼容别名。"""
+        """``grid`` 的兼容别名，用于兼容 v0.1 的调用风格。
+
+        Args:
+            param_grid: 参数网格，含义与约束见 :meth:`grid`。
+
+        Returns:
+            ExpManager: 返回自身，支持链式调用。
+        """
         return self.grid(param_grid)
 
     def add_variants(
         self,
         variant_space: Sequence[Mapping[str, Any]] | Mapping[str, Sequence[Any]],
     ) -> "ExpManager":
-        """``variants`` 的兼容别名。"""
+        """``variants`` 的兼容别名，用于兼容 v0.1 的调用风格。
+
+        Args:
+            variant_space: 变体空间，含义与约束见 :meth:`variants`。
+
+        Returns:
+            ExpManager: 返回自身，支持链式调用。
+        """
         return self.variants(variant_space)
 
     def add_modifier(self, modifier_func: Modifier) -> "ExpManager":
-        """``modify`` 的兼容别名。"""
+        """``modify`` 的兼容别名，用于兼容 v0.1 的调用风格。
+
+        Args:
+            modifier_func: 配置修改函数，含义与约束见 :meth:`modify`。
+
+        Returns:
+            ExpManager: 返回自身，支持链式调用。
+        """
         return self.modify(modifier_func)
 
     def add_filter(self, filter_func: Predicate) -> "ExpManager":
-        """``where`` 的兼容别名。"""
+        """``where`` 的兼容别名，用于兼容 v0.1 的调用风格。
+
+        Args:
+            filter_func: 过滤谓词，含义与约束见 :meth:`where`。
+
+        Returns:
+            ExpManager: 返回自身，支持链式调用。
+        """
         return self.where(filter_func)
 
     def filter_completed(
@@ -326,11 +370,24 @@ class ExpManager:
         results_path: str | Path,
         ignore_keys: Sequence[str] | None = None,
     ) -> "ExpManager":
-        """``exclude_completed`` 的兼容别名。"""
+        """``exclude_completed`` 的兼容别名，用于兼容 v0.1 的调用风格。
+
+        Args:
+            results_path: 历史结果根目录，含义见 :meth:`exclude_completed`。
+            ignore_keys: 比较配置时忽略的键；``None`` 表示不忽略任何键。
+
+        Returns:
+            ExpManager: 返回自身，支持链式调用。
+        """
         return self.exclude_completed(results_path, ignore_keys=ignore_keys)
 
     def get_configs(self) -> list[ConfigDict]:
-        """``build`` 的兼容别名。"""
+        """``build`` 的兼容别名，用于兼容 v0.1 的调用风格。
+
+        Returns:
+            list[ConfigDict]: 与 :meth:`build` 完全一致的最终配置列表；每次
+            调用都会重新计算，不会缓存上一次结果。
+        """
         return self.build()
 
     def add_random_search(
@@ -339,7 +396,16 @@ class ExpManager:
         n_trials: int,
         seed: int = 42,
     ) -> "ExpManager":
-        """``random_search`` 的兼容别名。"""
+        """``random_search`` 的兼容别名，用于兼容 v0.1 的调用风格。
+
+        Args:
+            space: 随机搜索空间，含义见 :meth:`random_search`。
+            n_trials: 采样次数。
+            seed: 随机种子，保证同一空间可复现。
+
+        Returns:
+            ExpManager: 返回自身，支持链式调用。
+        """
         return self.random_search(space=space, n_trials=n_trials, seed=seed)
 
     # ---- 内部辅助函数 ----
@@ -352,13 +418,17 @@ class ExpManager:
 
         Returns:
             list[dict[str, Any]]: 已完成实验对应的配置字典列表。
+
+        Notes:
+            单个 run 目录的 JSON 损坏时跳过该 run 并记录 warning，保证“部分损坏”
+            不会让整次 ``exclude_completed`` 失败；缺失 ``config.json`` 同样跳过。
         """
         if not results_root.exists():
             return []
 
         completed: list[ConfigDict] = []
         for run_dir in utils.get_subdirectories(results_root):
-            run_meta = utils.load_json(run_dir / "run.json")
+            run_meta = utils.load_json(run_dir / "run.json", skip_invalid=True)
             if not run_meta:
                 continue
             if run_meta.get("schema_version") != RUN_SCHEMA_VERSION:
@@ -366,7 +436,7 @@ class ExpManager:
             if run_meta.get("status") != RUN_STATUS_SUCCEEDED:
                 continue
 
-            config = utils.load_json(run_dir / "config.json")
+            config = utils.load_json(run_dir / "config.json", skip_invalid=True)
             if isinstance(config, dict):
                 completed.append(config)
 

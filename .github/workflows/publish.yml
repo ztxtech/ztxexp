@@ -1,0 +1,153 @@
+name: Publish
+
+# 发布流程（人工执行，一次性记住即可）：
+#   1. 同步修改 pyproject.toml 的 version 与 ztxexp/__init__.py 的 __version__；
+#   2. 提交并推送到 main；
+#   3. 打 tag（必须与版本号一致，例如 v1.1.0）并推送：git push origin v1.1.0
+# 推送 tag 后本工作流自动执行：校验版本一致 -> 构建 -> 干净环境验证 -> 用 OIDC 上传 PyPI。
+# 注意 PyPI 不允许覆盖已发布版本，重发同一版本号必须先升级版本并重新打 tag。
+#
+# 首次发布前需要在外部做一次手工配置（否则 publish 作业会因认证失败而 403）：
+#   PyPI 项目页 -> Publishing -> Add a new trusted publisher -> GitHub：
+#     Owner            : ztxtech
+#     Repository       : ztxexp
+#     Workflow name    : publish.yml   # 填本文件名，不是上面的 name: Publish
+#     Environment name : pypi          # 必须与下面 publish 作业的 environment 完全一致
+#   GitHub 仓库 Settings -> Environments：新建同名环境 pypi（建议在此加人工审批）。
+# 本工作流不读取任何 PyPI token/密码，全部依赖 OIDC 短期凭据。
+
+on:
+  push:
+    tags:
+      - "v*"
+  # 手工补发：必须显式给出 tag，并且走与 push tag 完全相同的校验与构建流程，
+  # 不允许绕过版本校验直接上传，避免任意版本被发布。
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag，例如 v1.1.0（必须已存在于仓库）"
+        required: true
+        type: string
+
+# 默认最小权限；只有 publish 作业单独申请 id-token 写权限。
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # 完整历史 + 全部 tag：手工触发时需要能检出指定的 tag。
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 尽早失败：tag 格式不合法就直接终止，避免白跑一遍构建。
+      - name: Validate release tag
+        id: release-tag
+        env:
+          # 手工触发时用 inputs.tag，push tag 时用 GITHUB_REF_NAME；
+          # 统一走环境变量，不把用户输入直接拼进 shell 脚本。
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            tag="${INPUT_TAG}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          case "${tag}" in
+            v[0-9]*) ;;
+            *)
+              echo "::error::tag '${tag}' 不合法，必须形如 v1.1.0"
+              exit 1
+              ;;
+          esac
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "待发布 tag：${tag}"
+
+      # 版本对齐校验也在构建之前：tag、pyproject.toml、ztxexp/__init__.py 必须完全一致。
+      - name: Check version consistency
+        env:
+          RELEASE_TAG: ${{ steps.release-tag.outputs.tag }}
+        run: python scripts/check_release.py "${RELEASE_TAG}"
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install "build>=1.2" "twine>=5.0"
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Twine check
+        run: twine check dist/*
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # 发布前在干净的 Python 环境里逐一验证真实产物：
+  # 这里故意不 checkout 源码，工作区没有 ztxexp 包目录，
+  # 因此能 import 成功只可能来自安装好的 wheel。
+  verify:
+    needs: build
+    name: verify wheel (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Download dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Install wheel
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install dist/*.whl
+
+      - name: Smoke test
+        run: |
+          python -c "import ztxexp; print('ztxexp', ztxexp.__version__)"
+          ztxexp --help
+
+  publish:
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    # 环境名必须与 PyPI Trusted Publisher 里填写的 Environment name 一致。
+    environment:
+      name: pypi
+      url: https://pypi.org/p/ztxexp
+    permissions:
+      contents: read
+      # 向 PyPI 换取 OIDC 短期凭据，Trusted Publishing 必需；缺少它会认证失败。
+      id-token: write
+    steps:
+      - name: Download dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

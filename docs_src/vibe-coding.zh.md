@@ -135,6 +135,9 @@ ztxexp init-template --name my_experiment --no-interactive --dry-run
   - 最终指标：`return dict` -> `metrics.json`
   - 过程曲线：`ctx.log_metric(...)` -> `metrics.jsonl`
   - 业务文件：统一写入 `artifacts/`
+- 过程指标标注：`ctx.log_metric` 的 `phase`/`split` 要如实填（如 `phase="eval"`、`split="valid"`），
+  MLflow 侧按 `{phase}/{split}/{metric}` 命名，否则 train/valid 的同名指标会互相覆盖
+- 外部追踪：用 `.track("mlflow")` 或 `run(trackers=[...])` 注册后才会有回调，追踪后端报错只降级为警告
 
 ## 常见问题
 
@@ -158,5 +161,5 @@ ztxexp init-template --name my_experiment --no-interactive --dry-run
 ## 与其它文档关系
 
 - 开发细节：见 [用户手册](user-manual.zh.md)
-- 函数签名：见 [API 参考](reference/)
+- 函数签名：见 [API 参考](reference/ztxexp/index.md)
 - 复制即改：见 [示例模板库](examples-lib/index.md)

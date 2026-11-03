@@ -43,6 +43,20 @@ class ExperimentPipeline:
         results_root: str | Path,
         base_config: Mapping[str, Any] | None = None,
     ):
+        """初始化流水线，并准备一个默认的配置管理器。
+
+        本类只是 ``ExpManager`` 的链式外壳：它记录“排除已完成”“名称/分组/
+        标签/血缘”“重试策略”“追踪器”等运行选项，配置的展开仍然交给内部
+        ``ExpManager``，在 :meth:`build` 时才真正产生配置列表。
+
+        Args:
+            results_root: 运行产物根目录；不会在此创建，``run`` 阶段才使用。
+            base_config: 基础配置字典，``None`` 视为空配置；传递给
+                :class:`ExpManager` 后会被复制，后续修改原字典不影响本实例。
+
+        Side Effects:
+            仅初始化内存状态，不触碰文件系统。
+        """
         self.results_root = Path(results_root)
         self._manager = ExpManager(base_config)
         self._exclude_completed = False
@@ -88,7 +102,16 @@ class ExperimentPipeline:
         n_trials: int,
         seed: int = 42,
     ) -> "ExperimentPipeline":
-        """添加随机搜索空间。"""
+        """添加随机搜索空间。
+
+        Args:
+            space: 参数名到候选值集合的映射。
+            n_trials: 采样次数；最终条数受内部 ``ExpManager`` 约束。
+            seed: 随机种子，固定后同一空间可复现。
+
+        Returns:
+            ExperimentPipeline: 返回自身以支持链式调用。
+        """
         self._manager.random_search(space=space, n_trials=n_trials, seed=seed)
         return self
 
@@ -126,22 +149,51 @@ class ExperimentPipeline:
         return self
 
     def name(self, experiment_name: str) -> "ExperimentPipeline":
-        """设置实验名称。"""
+        """设置写入 ``meta.json`` 的实验名称。
+
+        Args:
+            experiment_name: 实验名，仅作为元数据，不参与配置展开与去重。
+
+        Returns:
+            ExperimentPipeline: 返回自身以支持链式调用。
+        """
         self._experiment_name = experiment_name
         return self
 
     def group(self, group_name: str) -> "ExperimentPipeline":
-        """设置实验分组。"""
+        """设置写入 ``meta.json`` 的实验分组。
+
+        Args:
+            group_name: 分组名，供分析阶段按组聚合使用。
+
+        Returns:
+            ExperimentPipeline: 返回自身以支持链式调用。
+        """
         self._group_name = group_name
         return self
 
     def tags(self, tags: dict[str, str] | list[str]) -> "ExperimentPipeline":
-        """设置实验标签。"""
+        """设置实验标签。
+
+        Args:
+            tags: 标签集合；dict 形式会逐键合并，list 形式为纯字符串标签，
+                具体合并方式由 run 元数据写入逻辑决定。
+
+        Returns:
+            ExperimentPipeline: 返回自身以支持链式调用。
+        """
         self._tags = tags
         return self
 
     def lineage(self, parent_run_id: str | None) -> "ExperimentPipeline":
-        """设置父 run ID。"""
+        """设置父 run ID，用于记录实验血缘。
+
+        Args:
+            parent_run_id: 父 run 的 ID；``None`` 表示清空血缘关系。
+
+        Returns:
+            ExperimentPipeline: 返回自身以支持链式调用。
+        """
         self._parent_run_id = parent_run_id
         return self
 
@@ -150,7 +202,16 @@ class ExperimentPipeline:
         max_attempts: int = 1,
         retry_on: tuple[str, ...] = ("Exception",),
     ) -> "ExperimentPipeline":
-        """设置失败重试策略。"""
+        """设置失败重试策略。
+
+        Args:
+            max_attempts: 最大尝试次数；小于 1 时按 1 处理，即不重试。
+            retry_on: 允许重试的异常类名字符串集合，由 ``_is_retryable``
+                按名称匹配，不做子类判断。
+
+        Returns:
+            ExperimentPipeline: 返回自身以支持链式调用。
+        """
         self._retry_max_attempts = max(1, int(max_attempts))
         self._retry_on = retry_on
         return self
@@ -161,6 +222,13 @@ class ExperimentPipeline:
         Args:
             tracker: 追踪器实例或内置追踪器名（``jsonl/mlflow/wandb``）。
             **kwargs: 追踪器初始化参数（字符串模式下使用）。
+
+        Returns:
+            ExperimentPipeline: 返回自身以支持链式调用。
+
+        Notes:
+            字符串形式会推迟到运行阶段实例化；传入实例则直接复用。并行模式下
+            实例化后的追踪器会被忽略并给出警告。
         """
         if isinstance(tracker, str):
             self._tracker_specs.append({"type": tracker.lower(), "kwargs": dict(kwargs)})

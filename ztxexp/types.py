@@ -13,6 +13,8 @@ from . import utils
 if TYPE_CHECKING:  # pragma: no cover
     from ztxexp.tracking import Tracker
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(slots=True)
 class RunMetadata:
@@ -52,7 +54,13 @@ class RunMetadata:
     extras: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """转换为字典。"""
+        """转换为字典。
+
+        Returns:
+            dict[str, Any]: 新构造的字段名到字段值映射。``dataclasses.asdict``
+            会递归复制 dict/list/tuple（其他对象走 ``copy.deepcopy``），
+            因此调用方修改返回值不会影响原对象。
+        """
         return asdict(self)
 
 
@@ -75,7 +83,13 @@ class MetricEvent:
     phase: str = "fit"
 
     def to_dict(self) -> dict[str, Any]:
-        """转换为字典。"""
+        """转换为字典。
+
+        Returns:
+            dict[str, Any]: 新构造的字段名到字段值映射。``dataclasses.asdict``
+            会递归复制 dict/list/tuple（其他对象走 ``copy.deepcopy``），
+            因此调用方修改返回值不会影响原对象。
+        """
         return asdict(self)
 
 
@@ -153,7 +167,15 @@ class RunContext:
             utils.append_jsonl(self._metrics_jsonl_path, payload)
 
         for tracker in self._trackers:
-            tracker.on_metric(self, event)
+            try:
+                tracker.on_metric(self, event)
+            except Exception:
+                # 追踪后端只是旁路：MLflow/W&B 掉线不应中断正在跑的实验。
+                logger.warning(
+                    "Tracker %s failed on metric event; ignored.",
+                    type(tracker).__name__,
+                    exc_info=True,
+                )
 
 
 @dataclass(slots=True)

@@ -1,5 +1,92 @@
 # Changelog
 
+## 1.1.0 - 2026-11-04
+
+### Breaking
+
+- Dropped Python 3.9 support: `requires-python` is now `>=3.10`, classifiers and
+  Ruff `target-version` follow. Python 3.10 is the new floor; 3.10–3.13 are tested
+  in CI.
+
+### Added
+
+- Added first-party MLflow tracking backend (`pip install "ztxexp[mlflow]"`):
+  - `Tracker` protocol in `ztxexp/tracking/base.py` with an explicit lifecycle
+    (`on_run_start` once, `on_metric` many times, `on_run_end` once in `finally`);
+  - `MlflowTracker` in `ztxexp/tracking/adapters.py`: params from the run config,
+    metric keys as `{phase}/{split}/{metric}`, tags for run lineage
+    (`run_id`, `group`, `parent_run_id`, `git_commit`, `dataset_version`,
+    `python_version`, `platform`, `hostname`, `started_cmd`, `attempt`, `seed`,
+    plus `meta.tags`), and original `run.json` status kept as a `status` tag;
+  - run status mapping: `succeeded`→FINISHED, `failed`→FAILED, `skipped`→KILLED,
+    unknown/missing → FINISHED;
+  - metric/param/tag names are sanitized and path segments such as `.`, `..` and
+    empty segments are dropped, so nested names never collide with MLflow's
+    run-directory layout; param values are truncated at MLflow's 6000-char limit.
+- Added tracker wiring to `ExpRunner.run()`: `tracker_specs` (declarative, e.g.
+  `[{"type": "mlflow"}]`) and `trackers` (live instances). `jsonl` is still
+  registered by default, so existing runs keep their `events.jsonl`.
+- Added tracker fault isolation: a failing `on_run_start`/`on_metric`/`on_run_end`
+  degrades to a logged warning instead of failing the run, so a dropped tracking
+  server cannot kill a long experiment.
+- Added atomic file writes: `utils.write_text_atomic` (same-directory temp file +
+  `fsync` + `os.replace`) and `utils.save_json_atomic`; `utils.save_json` now uses
+  it, with no API change.
+- Added `utils.load_json(..., skip_invalid=True)` for batch aggregation: an
+  unparsable `run.json` is logged and skipped instead of aborting the scan.
+- Added early validation of `cpu_threshold` in `dynamic` mode: must be in
+  `(0, 100]`, checked before any run directory is created.
+- Added a documentation site (MkDocs + Material + mkdocstrings), with API pages
+  generated from the package and a literate navigation file.
+- Added tag-triggered PyPI publishing:
+  - `.github/workflows/publish.yml` uses PyPI Trusted Publishing (OIDC,
+    `id-token: write`, `pypi` environment) and no stored token;
+  - `scripts/check_release.py` enforces that the git tag, `pyproject.toml` version
+    and `ztxexp.__version__` agree before building;
+  - release steps documented in `docs_src/release.zh.md`.
+
+### Fixed
+
+- Replaced `print` calls in `ztxexp/runner.py` with module-level logging, so the
+  library no longer writes to the caller's stdout.
+- Made `ResultAnalyzer` and `ExpManager.exclude_completed` tolerate corrupt
+  `run.json`/`config.json` left by an interrupted write; only the affected run is
+  skipped.
+- Made the pairings in `ExpManager.grid`/`variants` explicit with
+  `zip(..., strict=False)`, resolving the `B905` findings surfaced by the Python
+  3.10 target.
+- Fixed a platform-dependent test failure on case-insensitive filesystems
+  (macOS/Windows) by comparing file identity instead of path strings.
+- Removed the hardcoded version literal from the test suite; the test now compares
+  `pyproject.toml` against `ztxexp.__version__`.
+- Fixed stale links in README and `docs_src/vibe-coding.zh.md` that pointed at
+  generated pages which do not exist (`reference/` → `reference/ztxexp/`), and
+  stopped `mkdocs.yml` from watching `examples/`, which is not shipped in the
+  sdist/wheel and made the build fail when that directory is absent.
+
+### Docs
+
+- Rewrote module, class and function docstrings across the package in Simplified
+  Chinese following Google style, private helpers included; each docstring states
+  the actual contract (arguments, return values, raised exceptions, side effects)
+  rather than restating the code.
+- Added a section on external tracker naming and status contracts to
+  `docs_src/user-manual.zh.md`.
+- Added agent collaboration constraints to `docs_src/vibe-coding.zh.md`.
+- Documented the release workflow, including the one-time PyPI Trusted Publisher
+  and GitHub `pypi` environment setup.
+
+### Migration
+
+- Upgrade directly from `1.0.3`:
+  - Python 3.9 users must stay on `1.0.3`;
+  - `pip install -U ztxexp`
+- To enable MLflow tracking:
+  - `pip install "ztxexp[mlflow]"`
+  - `runner.run(exp_fn, mode="sequential", tracker_specs=[{"type": "mlflow"}])`
+- Custom trackers only need the three-method `Tracker` protocol; exceptions raised
+  from them are caught and logged, so they cannot change a run's verdict.
+
 ## 1.0.3 - 2026-03-02
 
 ### Breaking

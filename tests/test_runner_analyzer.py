@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from ztxexp import ResultAnalyzer
 from ztxexp.constants import RUN_SCHEMA_VERSION, RUN_STATUS_FAILED, RUN_STATUS_SUCCEEDED
 from ztxexp.runner import ExpRunner
@@ -9,6 +11,12 @@ from ztxexp.utils import load_json, load_jsonl
 
 def exp_ok(ctx: RunContext):
     return {"score": round(1.0 - float(ctx.config.get("lr", 0.0)), 4)}
+
+def exp_with_steps(ctx: RunContext):
+    """写入两条 step 级指标，用于验证 metrics.jsonl 的读取链路。"""
+    for step in (1, 2):
+        ctx.log_metric(step=step, metrics={"loss": 1.0 / step}, split="train", phase="fit")
+    return {"score": 0.5}
 
 
 def exp_maybe_fail(ctx: RunContext):
@@ -129,6 +137,77 @@ def test_runner_process_pool_joblib_dynamic(tmp_path):
     assert summary_dynamic.total == 3
     assert summary_dynamic.failed == 0
 
+
+def test_exp_runner_dynamic_rejects_invalid_cpu_threshold(tmp_path):
+    """dynamic 模式的阈值必须落在 (0, 100] 内，否则应在执行前拒绝。"""
+    results_root = tmp_path / "dynamic"
+    calls = {"n": 0}
+
+    def counting_exp(ctx: RunContext):
+        calls["n"] += 1
+        return {"score": 1.0}
+
+    runner = ExpRunner([{"lr": 0.001}], results_root)
+
+    for bad_threshold in (0, -1, 100.5, 101):
+        with pytest.raises(ValueError, match="cpu_threshold"):
+            runner.run(counting_exp, mode="dynamic", workers=1, cpu_threshold=bad_threshold)
+
+    # 参数校验发生在任何 run 目录创建和执行之前。
+    assert calls["n"] == 0
+    assert [p for p in results_root.iterdir() if p.is_dir()] == []
+
+    # 兼容别名参数同样受校验约束。
+    with pytest.raises(ValueError, match="cpu_threshold"):
+        runner.run(counting_exp, mode="dynamic", workers=1, dynamic_cpu_threshold=0)
+
+def test_exp_runner_dynamic_accepts_boundary_threshold(tmp_path):
+    """边界内阈值不改变原有可用性。"""
+    summary = ExpRunner([{"lr": 0.001}, {"lr": 0.01}], tmp_path / "dynamic_ok").run(
+        exp_ok,
+        mode="dynamic",
+        workers=1,
+        cpu_threshold=100,
+    )
+    assert summary.total == 2
+    assert summary.failed == 0
+
+def test_exp_runner_non_dynamic_ignores_out_of_range_threshold(tmp_path):
+    """cpu_threshold 只对 dynamic 生效，其它模式传入越界值应被静默忽略。"""
+    # 该参数在 sequential/process_pool/joblib 下不参与调度，历史行为是忽略；
+    # 这里钉住边界，防止校验被重新写成无条件执行而收紧兼容性。
+    runner = ExpRunner([{"lr": 0.001}], tmp_path / "sequential")
+
+    summary = runner.run(exp_ok, mode="sequential", cpu_threshold=0)
+    assert summary.total == 1
+    assert summary.succeeded == 1
+    assert summary.failed == 0
+
+    # 兼容别名同样不触发校验。
+    summary_alias = runner.run(exp_ok, mode="sequential", dynamic_cpu_threshold=101)
+    assert summary_alias.succeeded == 1
+
+
+def test_analyzer_skips_corrupt_run_json(tmp_path, caplog):
+    """单个 run.json 损坏时聚合应跳过该 run 而不是整体失败。"""
+    results_root = tmp_path / "results"
+    ExpRunner([{"lr": 0.001}, {"lr": 0.01}], results_root).run(exp_with_steps, mode="sequential")
+
+    healthy_dirs = sorted(p for p in results_root.iterdir() if p.is_dir())
+    assert len(healthy_dirs) == 2
+    broken_dir = healthy_dirs[0]
+    (broken_dir / "run.json").write_text('{"status": "succ', encoding="utf-8")
+
+    analyzer = ResultAnalyzer(results_root)
+    with caplog.at_level("WARNING", logger="ztxexp.utils"):
+        records = analyzer.to_records(statuses=None)
+        events = analyzer.to_metric_events()
+
+    # 完好的 run 照常产出记录与事件。
+    assert len(records) == 1
+    assert records[0]["run_dir"] == str(healthy_dirs[1])
+    assert {event.step for event in events} == {1, 2}
+    assert any(str(broken_dir) in record.getMessage() for record in caplog.records)
 
 def test_analyzer_merge_and_cleanup(tmp_path):
     runner = ExpRunner(

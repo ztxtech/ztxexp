@@ -90,6 +90,23 @@ ctx.log_metric(step=1, metrics={"loss": 0.92, "acc": 0.71}, split="train", phase
 2. 在 `metrics.jsonl` 记录细粒度训练过程（每 step/epoch）。
 3. 把大文件和中间物全部放在 `artifacts/` 或 `checkpoints/`，不要污染 run 根目录。
 
+### 4.1 外部追踪器的命名与状态契约
+
+注册 mlflow 追踪器后（`.track("mlflow")` 或 `run(trackers=[{"type": "mlflow"}])`），`ctx.log_metric` 的事件按下面的约定落到 MLflow：
+
+| 项 | 规则 |
+| --- | --- |
+| 指标名 | 拼成 `{phase}/{split}/{metric}`，如 `fit/train/loss`、`eval/valid/loss`。 |
+| 同名指标 | 靠 `phase`/`split` 区分，train 与 valid 的 `loss` 是两条曲线，不会互相覆盖。 |
+| 非法字符 | MLflow 不接受的字符（如 `acc:top1` 里的冒号）替换为 `_`；清洗后重名会打警告并保留最后一个。 |
+| 非数值指标 | 跳过并打警告，不影响实验本身。 |
+| run 终态 | `succeeded→FINISHED`、`failed→FAILED`、`skipped→KILLED`。 |
+| 状态查询 | 原始状态同时写进 `status` tag；`error_type`/`error_message`、`retry_count`/`attempt` 有值时也写成 tag。 |
+
+命名这一层是必要的：train 与 valid 都记 `loss` 时，直接 `log_metrics({"loss": ...})` 会在 MLflow 里互相覆盖，曲线只剩一条。wandb 追踪器仍然直接使用事件里的原始指标名，轨迹名与 ztxexp 侧一致。
+
+追踪后端自身出错（网络、鉴权、本地目录写不了）只会降级成 `run.log` 里的警告，不会把 run 标成失败。
+
 ## 5. 用户开发流程（从 0 到可分析）
 
 ### 5.1 构建配置

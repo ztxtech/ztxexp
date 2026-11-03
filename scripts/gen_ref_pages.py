@@ -17,6 +17,8 @@ PACKAGE_DIR = ROOT / "ztxexp"
 PACKAGE_INIT = PACKAGE_DIR / "__init__.py"
 README_PATH = ROOT / "README.md"
 TEMPLATE_DIR = ROOT / "examples" / "template_library"
+# 模板库缺失时给出的源码入口，指向 GitHub 上的模板目录。
+TEMPLATE_URL = "https://github.com/ztxtech/ztxexp/tree/main/examples/template_library"
 
 nav = mkdocs_gen_files.Nav()
 
@@ -91,10 +93,42 @@ def _extract_docstring(source_text: str) -> str:
 
 
 def _write_template_library() -> None:
-    """生成示例模板库文档页面。"""
+    """生成示例模板库文档页面。
+
+    ``examples/template_library`` 只存在于源码仓库，不随 sdist/wheel 分发。目录缺失时
+    把入口页、索引表、复制矩阵都写成说明页并跳过模板页面，既不让导航和站内链接指向
+    空文件，也不让 ``--strict`` 构建因缺少模板库而失败。
+    """
     template_nav = mkdocs_gen_files.Nav()
     docs_root = Path("examples-lib")
     matrix_rows: list[tuple[str, str, str]] = []
+
+    if not TEMPLATE_DIR.exists():
+        notice = (
+            "当前构建环境没有 `examples/template_library` 目录，本页内容未生成。\n\n"
+            "模板库只存在于源码仓库，不随 sdist/wheel 分发，"
+            f"请直接查看 [GitHub 上的模板源码]({TEMPLATE_URL})。\n\n"
+            "本地复现完整文档：\n\n"
+            "```bash\n"
+            "git clone https://github.com/ztxtech/ztxexp\n"
+            'cd ztxexp && pip install -e ".[docs]" && mkdocs build --strict\n'
+            "```\n"
+        )
+        # 用户手册里有指向 catalog.md / matrix.md 的链接，缺页会让 --strict 构建失败，
+        # 所以这三页在缺少模板库时也写成说明页，站点结构与完整构建保持一致。
+        missing_pages = (
+            ("index.md", "# 示例模板库\n\n", "场景总览"),
+            ("catalog.md", "# 模板索引表\n\n", "模板索引表"),
+            ("matrix.md", "# 场景复制矩阵\n\n", "场景复制矩阵"),
+        )
+        for filename, title, nav_label in missing_pages:
+            with mkdocs_gen_files.open(docs_root / filename, "w") as file_obj:
+                file_obj.write(title)
+                file_obj.write(notice)
+            template_nav[(nav_label,)] = filename
+        with mkdocs_gen_files.open(docs_root / "SUMMARY.md", "w") as nav_file:
+            nav_file.writelines(template_nav.build_literate_nav())
+        return
 
     with mkdocs_gen_files.open(docs_root / "index.md", "w") as file_obj:
         file_obj.write("# 示例模板库\n\n")
@@ -112,11 +146,6 @@ def _write_template_library() -> None:
             file_obj.write(catalog_source.read_text(encoding="utf-8"))
         template_nav[("模板索引表",)] = "catalog.md"
         mkdocs_gen_files.set_edit_path(docs_root / "catalog.md", catalog_source.relative_to(ROOT))
-
-    if not TEMPLATE_DIR.exists():
-        with mkdocs_gen_files.open(docs_root / "SUMMARY.md", "w") as nav_file:
-            nav_file.writelines(template_nav.build_literate_nav())
-        return
 
     for source_path in sorted(TEMPLATE_DIR.rglob("*.py")):
         relative_source = source_path.relative_to(ROOT)
