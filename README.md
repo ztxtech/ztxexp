@@ -9,28 +9,70 @@
 [![Python Versions](https://img.shields.io/pypi/pyversions/ztxexp.svg)](https://pypi.org/project/ztxexp)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ztxtech/ztxexp)
 
-`ztxexp` 是一个面向深度学习和大模型实验的抽象框架，目标是让实验迭代更快、更可复现。
+**Run a Python experiment grid, then rerun only the configurations that still need work.**
+
+`ztxexp` saves each run’s parameters, status and metrics in a local directory. You can inspect the files directly, compare results in pandas, or send metrics to MLflow or Weights & Biases.
+
+[中文手册](https://ztxtech.github.io/ztxexp/user-manual.zh/) · [Examples](https://github.com/ztxtech/ztxexp/tree/main/examples/template_library) · [API](https://ztxtech.github.io/ztxexp/reference/ztxexp/) · [Changelog](https://github.com/ztxtech/ztxexp/blob/main/CHANGELOG.md)
+
+## Try a forecast in a minute
+
+Install on Python 3.10 or later and run the example in a fresh directory.
+
+```bash
+python -m pip install ztxexp
+```
+
+How many recent observations should you average to predict the next value? Try two windows, then add a third. Each prediction uses only earlier observations. All three windows are scored on the same four targets.
+
+```python
+from statistics import mean
+
+from ztxexp import ExperimentPipeline, ResultAnalyzer, RunContext
+
+
+def forecast(ctx: RunContext) -> dict[str, float]:
+    series = [2, 4, 6, 8, 7, 9, 11, 10]
+    window = ctx.config["window"]
+    errors = [abs(series[t] - mean(series[t - window:t])) for t in range(4, len(series))]
+    return {"mae": mean(errors)}
+
+
+for windows in ([1, 2], [1, 2, 4], [1, 2, 4]):
+    sweep = ExperimentPipeline("./forecasts", base_config={"dataset_version": "demo-v1"})
+    sweep.grid({"window": windows}).exclude_completed()
+    print("Runs started:", sweep.run(forecast).total)
+
+results = ResultAnalyzer("./forecasts").to_dataframe(statuses=("succeeded",))
+print(results[["window", "mae"]].sort_values("mae").to_string(index=False))
+```
+
+```text
+Runs started: 2
+Runs started: 1
+Runs started: 0
+ window   mae
+      2 1.125
+      1 1.500
+      4 2.375
+```
+
+The second pass evaluates only the four-point window. The third finds all three results on disk. Open `forecasts/<run_id>/config.json`, `run.json` and `metrics.json` to see what went into each row.
+
+`exclude_completed()` matches configurations in the same results directory. If your data or code changes, include a new version in the configuration or use a new directory. A configuration with no successful run starts from the beginning on the next pass. To resume model training at a specific epoch, load your checkpoint inside the experiment function.
+
+## 中文指南
+
+`ztxexp` 管理一批实验从配置生成、执行到结果汇总的过程。上面的例子用过去 1、2、4 个观测值的均值预测下一步，按平均绝对误差（MAE）比较。第一次跑两组，第二次只补跑新增的窗口 4，第三次全部跳过。
+
+[Layer Guard](https://github.com/ztxtech/layer-guard) 可以在创建文件前检查实验脚本放在哪里。脚本运行时，`ztxexp` 根据配置和运行状态决定哪些实验还要跑，把每组实验的结果保存在本地。两者可独立使用。
 
 ## NEW
 
-- 2026-03-02 20:05:00 (Asia/Shanghai): 发布 `v1.0.3` 交互式 Command-Line 模板向导，新增 `ztxexp init-template`，通过 7 问配置（消融、模块、模式、指标、追踪器）拼装可运行实验骨架，并提供软依赖检查（`init-vibe/init-skill` 缺失仅告警不阻断）、`--dry-run`、受管覆盖保护与 `--force` 接管能力。
-- 2026-03-02 16:15:33 (Asia/Shanghai): 发布 `v1.0.2` skills 生态支持，新增 `ztxexp init-skill/show-skill/remove-skill`，可将内置 `ztx-exp-manager` skill 注入到用户项目；`init-skill` 在未指定 `--target` 时支持交互选择写入 `skills/`、`.codex/skills/` 或两处同时写入，并提供受管标记与安全删除策略。
-- 2026-03-02 15:28:11 (Asia/Shanghai): 发布 `v1.0.1` CLI 能力，新增 `ztxexp init-vibe/show-vibe/remove-vibe`，可在任意目标项目中持久化写入（或移除）Agent 使用区块，支持 `profile/language/project-root/agents-file/dry-run` 参数。
-- 2026-03-02 13:40:53 (Asia/Shanghai): 版本基线升级为 `1.0.0`，用于修复历史版本号（`0.30.0` 与 `0.4.0`）导致的升级顺序歧义，确保包管理器始终选择正确的最新版本。
-- 2026-03-02 12:22:22 (Asia/Shanghai): 完成 `v0.4.0` 发布级收口，新增 CI 工作流（`ruff + pytest + mkdocs --strict + build + twine check`）与模板 smoke tests；同时修正依赖分层，`mlflow/wandb` 保持为可选 extras，不再随 `dev` 默认安装。
-- 2026-03-02 11:56:15 (Asia/Shanghai): 发布 `v0.4.0` 复现与治理闭环能力：新增 `RunMetadata/MetricEvent`、`meta.json/metrics.jsonl/events.jsonl`、`ctx.log_metric(...)`、`name/group/tags/lineage/retry/random_search/track` 等接口，并提供 `JsonlTracker` + 可选 `MlflowTracker/WandbTracker`。
-- 2026-03-02 01:25:15 (Asia/Shanghai): 新增 `examples/template_library` 可复制模板库（27 个场景模板），覆盖基础构建、并行调度、分析清理、ML、LLM、工程运维。
-- 2026-03-02 00:58:21 (Asia/Shanghai): 在 `ztxexp.utils` 新增 12 个高频实验工具函数，覆盖嵌套配置处理、配置差异比较、可读 run 命名、原子写入、JSONL 读写、重试调用与批处理切分。
-  - 新增函数：`flatten_dict`、`unflatten_dict`、`deep_merge_dicts`、`dict_diff`、`sanitize_filename`、`build_run_name`、`split_batches`、`write_text_atomic`、`save_json_atomic`、`append_jsonl`、`load_jsonl`、`retry_call`。
-- 规则（持久化）：后续每次仅在“功能或行为”发生更新时，才在本板块追加记录；文档/样式/站点配置类变更不写入本板块。
+- **1.1.1 · 2026-12-13**　实验函数被 Ctrl+C 中断或触发 `SystemExit` 后，框架记录失败并将异常传回调用方。如果同一结果目录中没有这组参数的成功记录，下次使用 `exclude_completed()` 就会补跑。旧版本误记为成功的结果需要手动核对。
+- **1.1.0 · 2026-11-04**　新增 MLflow 追踪和原子写入。[完整更新记录](https://github.com/ztxtech/ztxexp/blob/main/CHANGELOG.md)
 
-## 问题
-
-在真实项目里，实验常见痛点是：
-
-- 参数空间大，配置组合容易失控。
-- 并行执行后目录结构混乱，成功/失败难追溯。
-- 结果聚合脚本碎片化，清理成本高。
+<!-- 仅在功能或行为变化时更新 NEW。 -->
 
 ## 方案
 
@@ -71,6 +113,48 @@ pip install "ztxexp[torch]"
 
 ```bash
 pip install "ztxexp[excel]"
+```
+
+### 最小示例
+
+```python
+from ztxexp import ExperimentPipeline, RunContext
+
+
+def exp_fn(ctx: RunContext):
+    lr = ctx.config["lr"]
+    model = ctx.config["model"]
+
+    # 业务产物统一放 artifacts 目录
+    (ctx.run_dir / "artifacts" / "info.txt").write_text(
+        f"run={ctx.run_id}, model={model}, lr={lr}\n",
+        encoding="utf-8",
+    )
+
+    # 返回 dict 会自动写入 metrics.json
+    return {"score": round((1.0 - lr) + (0.05 if model == "tiny" else 0.02), 4)}
+
+
+summary = (
+    ExperimentPipeline("./results_demo", base_config={"seed": 42})
+    .grid({"lr": [0.001, 0.01]})
+    .variants([{"model": "tiny"}, {"model": "base"}])
+    .exclude_completed()
+    .run(exp_fn, mode="sequential")
+)
+
+print(summary)
+```
+
+### 聚合结果
+
+```python
+from ztxexp import ResultAnalyzer
+
+analyzer = ResultAnalyzer("./results_demo")
+df = analyzer.to_dataframe(statuses=("succeeded",))
+print(df[["run_id", "model", "lr", "score"]])
+analyzer.to_csv("./results_demo/summary.csv", sort_by=["model", "lr"])
 ```
 
 ### CLI：Agent 集成持久化
@@ -191,48 +275,6 @@ ztxexp init-template --name my_experiment --no-interactive --force
 - `<!-- ztxexp:vibe:start -->`
 - `<!-- ztxexp:vibe:end -->`
 
-### 最小示例
-
-```python
-from ztxexp import ExperimentPipeline, RunContext
-
-
-def exp_fn(ctx: RunContext):
-    lr = ctx.config["lr"]
-    model = ctx.config["model"]
-
-    # 业务产物统一放 artifacts 目录
-    (ctx.run_dir / "artifacts" / "info.txt").write_text(
-        f"run={ctx.run_id}, model={model}, lr={lr}\n",
-        encoding="utf-8",
-    )
-
-    # 返回 dict 会自动写入 metrics.json
-    return {"score": round((1.0 - lr) + (0.05 if model == "tiny" else 0.02), 4)}
-
-
-summary = (
-    ExperimentPipeline("./results_demo", base_config={"seed": 42})
-    .grid({"lr": [0.001, 0.01]})
-    .variants([{"model": "tiny"}, {"model": "base"}])
-    .exclude_completed()
-    .run(exp_fn, mode="sequential")
-)
-
-print(summary)
-```
-
-### 聚合结果
-
-```python
-from ztxexp import ResultAnalyzer
-
-analyzer = ResultAnalyzer("./results_demo")
-df = analyzer.to_dataframe(statuses=("succeeded",))
-print(df[["run_id", "model", "lr", "score"]])
-analyzer.to_csv("./results_demo/summary.csv", sort_by=["model", "lr"])
-```
-
 ## 示例模板库（可复制）
 
 模板库目标是“复制后只改业务逻辑”，尽量覆盖常见 Python 实验场景：
@@ -246,9 +288,9 @@ analyzer.to_csv("./results_demo/summary.csv", sort_by=["model", "lr"])
 
 文档中可直接复制代码：
 
-- [示例模板库导航](https://ztxexp.readthedocs.io/zh-cn/latest/examples-lib/)
-- [模板索引表](https://ztxexp.readthedocs.io/zh-cn/latest/examples-lib/catalog/)
-- [场景复制矩阵](https://ztxexp.readthedocs.io/zh-cn/latest/examples-lib/matrix/)
+- [示例模板库导航](https://ztxtech.github.io/ztxexp/examples-lib/)
+- [模板索引表](https://ztxtech.github.io/ztxexp/examples-lib/catalog/)
+- [场景复制矩阵](https://ztxtech.github.io/ztxexp/examples-lib/matrix/)
 
 ## 常见坑
 
@@ -274,10 +316,10 @@ analyzer.to_csv("./results_demo/summary.csv", sort_by=["model", "lr"])
 
 推荐先看用户手册，再查 API：
 
-- [用户手册（开发流程与产物协议）](https://ztxexp.readthedocs.io/zh-cn/latest/user-manual.zh/)
-- [Vibe Coding 指南（Agent 场景配置）](https://ztxexp.readthedocs.io/zh-cn/latest/vibe-coding.zh/)
-- [发布流程（版本号、tag 与 PyPI 发布）](https://ztxexp.readthedocs.io/zh-cn/latest/release.zh/)
-- [API 参考（函数与类型签名）](https://ztxexp.readthedocs.io/zh-cn/latest/reference/ztxexp/)
+- [用户手册（开发流程与产物协议）](https://ztxtech.github.io/ztxexp/user-manual.zh/)
+- [Vibe Coding 指南（Agent 场景配置）](https://ztxtech.github.io/ztxexp/vibe-coding.zh/)
+- [发布流程（版本号、tag 与 PyPI 发布）](https://ztxtech.github.io/ztxexp/release.zh/)
+- [API 参考（函数与类型签名）](https://ztxtech.github.io/ztxexp/reference/ztxexp/)
 
 文档站源码与构建：
 

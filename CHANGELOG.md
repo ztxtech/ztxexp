@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.1 - 2026-12-13
+
+### Fixed
+
+- A `KeyboardInterrupt` or `SystemExit` during an experiment could leave a
+  successful record for unfinished work. The runner now records `failed` and
+  propagates the original exception. `exclude_completed()` schedules the
+  configuration again if the same directory has no matching successful run.
+- If you interrupted a run on an older version, check its outputs before
+  reusing the results directory. Rerun uncertain configurations in a fresh
+  directory. Existing records with a false success status cannot be identified
+  reliably from the status alone.
+
+### Docs
+
+- Added a forecasting example that extends a grid and compares mean absolute
+  errors over the same targets. Linked the API and templates on GitHub Pages.
+
 ## 1.1.0 - 2026-11-04
 
 ### Breaking

@@ -33,4 +33,4 @@ __all__ = [
 ]
 
 # 包版本号，供运行时查询；必须与 pyproject.toml 的 version 保持一致。
-__version__ = "1.1.0"
+__version__ = "1.1.1"

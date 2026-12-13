@@ -4,16 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ztxexp"
-version = "1.1.0"
+version = "1.1.1"
 authors = [
     { name = "ztxtech", email = "ztxtech@foxmail.com" },
 ]
-description = "Experiment framework for ML/LLM workflows with reproducible run artifacts."
+description = "Run Python experiment grids, skip successful configurations and compare local metrics in pandas."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 keywords = [
     "experiment management",
+    "experiment tracking",
+    "parameter sweep",
     "deep learning",
     "large language models",
     "reproducibility",
@@ -78,7 +80,7 @@ dev = [
 [project.urls]
 Homepage = "https://github.com/ztxtech/ztxexp"
 Repository = "https://github.com/ztxtech/ztxexp"
-Documentation = "https://ztxexp.readthedocs.io/zh-cn/latest/"
+Documentation = "https://ztxtech.github.io/ztxexp/"
 Issues = "https://github.com/ztxtech/ztxexp/issues"
 
 [project.scripts]

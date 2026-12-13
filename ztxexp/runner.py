@@ -69,6 +69,11 @@ def _utc_now_iso() -> str:
     Returns:
         str: 带时区偏移的 ISO8601 文本，直接复用 ``utils.utc_now_iso``，
             保证进程内外时间格式一致。
+
+    Examples:
+        >>> from datetime import datetime
+        >>> datetime.fromisoformat(_utc_now_iso()).utcoffset().total_seconds()
+        0.0
     """
     return utils.utc_now_iso()
 
@@ -80,6 +85,11 @@ def _new_run_id() -> str:
         str: 形如 ``20260101_080000_1a2b3c4d`` 的字符串；时间部分只精确到
             秒，后 8 位十六进制随机后缀避免同秒内碰撞。该 ID 同时用作结果
             子目录名，因此不再包含其它分隔符。
+
+    Examples:
+        >>> date, time_of_day, suffix = _new_run_id().split("_")
+        >>> len(suffix)
+        8
     """
     timestamp = time.strftime("%Y%m%d_%H%M%S")
     return f"{timestamp}_{uuid.uuid4().hex[:8]}"
@@ -96,6 +106,10 @@ def _run_payload(run_id: str, status: str) -> dict[str, Any]:
         dict[str, Any]: 包含 ``schema_version`` 与全部标准字段的字典；尚未
             产生的字段（结束时间、耗时、错误信息、标签等）填 ``None`` 或 0，
             由 ``_execute_single_run`` 在结束时回填。
+
+    Examples:
+        >>> _run_payload("trial", RUN_STATUS_RUNNING)["attempt"]
+        1
     """
     now = _utc_now_iso()
     return {
@@ -125,6 +139,16 @@ def _write_error_log(run_dir: Path, stack_trace: str) -> None:
 
     Side Effects:
         覆盖写入 ``<run_dir>/error.log``，不追加；仅记录最后一次失败。
+
+    Returns:
+        None: 把最后一次异常写入日志。
+
+    Examples:
+        >>> from tempfile import TemporaryDirectory
+        >>> with TemporaryDirectory() as root:
+        ...     _write_error_log(Path(root), "bad input")
+        ...     print((Path(root) / "error.log").read_text(encoding="utf-8"))
+        bad input
     """
     with open(run_dir / "error.log", "w", encoding="utf-8") as handle:
         handle.write(stack_trace)
@@ -145,6 +169,10 @@ def _failure_record_from_exception(exc: Exception) -> dict[str, Any]:
 
     Side Effects:
         纯内存构造，不创建目录、不写文件。
+
+    Examples:
+        >>> _failure_record_from_exception(ValueError("bad seed"))["error_type"]
+        'ValueError'
     """
     return {
         "run_id": f"unstarted_{uuid.uuid4().hex[:8]}",
@@ -165,6 +193,11 @@ def _get_git_commit() -> str | None:
     Side Effects:
         启动一次 ``git rev-parse HEAD`` 子进程；所有异常都被吞掉，调用方
         不会因元数据采集失败而中断实验。
+
+    Examples:
+        >>> revision = _get_git_commit()
+        >>> revision is None or isinstance(revision, str)
+        True
     """
     try:
         proc = subprocess.run(
@@ -190,6 +223,10 @@ def _normalize_seed(value: Any) -> int | None:
     Returns:
         int | None: 转换成功返回整数（浮点按 ``int()`` 截断），``None`` 或
             无法转换时返回 ``None``，表示不记录 seed。
+
+    Examples:
+        >>> _normalize_seed("42")
+        42
     """
     if value is None:
         return None
@@ -222,6 +259,10 @@ def _collect_run_metadata(
 
     Side Effects:
         可能触发一次 ``git rev-parse`` 子进程、读取 ``sys.argv`` 与主机名。
+
+    Examples:
+        >>> _collect_run_metadata({"seed": 7}, None, attempt=2).seed
+        7
     """
     merged = copy.deepcopy(metadata) if metadata is not None else RunMetadata()
     if not isinstance(merged, RunMetadata):
@@ -255,6 +296,10 @@ def _is_retryable(exc: Exception, retry_on: Sequence[str]) -> bool:
         bool: 白名单含 ``"Exception"`` 时恒为 ``True``；否则按异常 MRO 中的
             类名匹配，因此写父类名（如 ``OSError``）也能匹配其子类异常，
             但拼写必须与类名完全一致。
+
+    Examples:
+        >>> _is_retryable(TimeoutError(), ("TimeoutError",))
+        True
     """
     if "Exception" in retry_on:
         return True
@@ -280,6 +325,11 @@ def _build_trackers(
     Raises:
         ImportError: 目标追踪器依赖缺失（如未安装 ``mlflow``）时由对应构造
             函数抛出，这里不做捕获。
+
+    Examples:
+        >>> trackers = _build_trackers([{"type": "jsonl"}], None)
+        >>> isinstance(trackers[0], JsonlTracker)
+        True
     """
     built = list(trackers or [])
 
@@ -308,6 +358,13 @@ def _safe_tracker_start(trackers: list[Tracker], ctx: RunContext, meta: RunMetad
     Side Effects:
         调用外部追踪器回调；单个追踪器抛出的异常被吞掉并记 warning，
         保证追踪失败不会阻断实验执行。
+
+    Returns:
+        None: 通知各追踪器本次运行已开始。
+
+    Examples:
+        >>> ctx = RunContext("trial", Path("."), {}, logger)
+        >>> _safe_tracker_start([], ctx, ctx.meta)
     """
     for tracker in trackers:
         try:
@@ -327,6 +384,13 @@ def _safe_tracker_end(trackers: list[Tracker], ctx: RunContext, summary: dict[st
     Side Effects:
         调用外部追踪器回调；异常被吞掉并记 warning。调用点位于写文件之后，
         因此追踪器失败不会影响 ``run.json`` 的最终状态。
+
+    Returns:
+        None: 发送本次运行的最终摘要。
+
+    Examples:
+        >>> ctx = RunContext("trial", Path("."), {}, logger)
+        >>> _safe_tracker_end([], ctx, {"status": "failed"})
     """
     for tracker in trackers:
         try:
@@ -346,6 +410,17 @@ def _append_event(run_dir: Path, event: dict[str, Any]) -> None:
     Side Effects:
         追加一行 JSON，不影响已有内容；目录或写权限异常由
         ``utils.append_jsonl`` 直接抛出。
+
+    Returns:
+        None: 将事件追加到本次运行的记录。
+
+    Examples:
+        >>> from tempfile import TemporaryDirectory
+        >>> with TemporaryDirectory() as root:
+        ...     event = {"event": "start", "run_id": "trial", "timestamp": _utc_now_iso()}
+        ...     _append_event(Path(root), event)
+        ...     print(utils.load_jsonl(Path(root) / "events.jsonl")[0]["event"])
+        start
     """
     utils.append_jsonl(run_dir / "events.jsonl", event)
 
@@ -387,6 +462,15 @@ def _execute_single_run(
             重试循环之外，因此不会写入 ``run.json`` 终态。
         Exception: 追踪器构造阶段（``_build_trackers``）的异常按原样向上
             抛出；实验函数自身的异常不会外抛，而是记录为 failed。
+        KeyboardInterrupt: 实验中断时记录为 failed，继续向调用方传播。
+        SystemExit: 实验主动退出时记录为 failed，保留原退出码。
+
+    Examples:
+        >>> from tempfile import TemporaryDirectory
+        >>> with TemporaryDirectory() as root:
+        ...     record = _execute_single_run({"seed": 1}, lambda ctx: {"score": 1}, root)
+        ...     print(record["status"])
+        succeeded
 
     Side Effects:
         创建 ``<results_root>/<run_id>/{artifacts,checkpoints}``，写入
@@ -435,7 +519,7 @@ def _execute_single_run(
         },
     )
 
-    status = RUN_STATUS_SUCCEEDED
+    status = RUN_STATUS_FAILED
     error_type: str | None = None
     error_message: str | None = None
     attempts_executed = 0
@@ -524,6 +608,12 @@ def _execute_single_run(
                 logger.exception("Run %s failed", run_id)
                 break
 
+    except BaseException as exc:
+        # 中断和退出仍交给调用方处理。只记录类型，避免保存退出参数。
+        status = RUN_STATUS_FAILED
+        error_type = type(exc).__name__
+        error_message = None
+        raise
     finally:
         run_meta["status"] = status
         run_meta["finished_at"] = _utc_now_iso()
@@ -578,7 +668,7 @@ class ExpRunner:
         configs: list[dict[str, Any]],
         results_root: str | Path,
         exp_function: ExperimentFn | None = None,
-    ):
+    ) -> None:
         """初始化执行器并准备结果根目录。
 
         Args:
@@ -594,6 +684,16 @@ class ExpRunner:
 
         Side Effects:
             创建 ``results_root`` 目录，重复构造指向同一目录是安全的。
+
+        Returns:
+            None: 保存配置副本并准备结果目录。
+
+        Examples:
+            >>> from tempfile import TemporaryDirectory
+            >>> with TemporaryDirectory() as root:
+            ...     runner = ExpRunner([{"seed": 7}], root)
+            ...     print(runner.configs)
+            [{'seed': 7}]
         """
         self.configs = [dict(config) for config in configs]
         self.results_root = Path(results_root)
@@ -778,6 +878,15 @@ class ExpRunner:
         Side Effects:
             启动子进程池；子进程异常被转成失败记录（``unstarted_`` 前缀），
             不向上抛出，因此进程池模式下 ``run`` 总能拿到汇总。
+
+        Examples:
+            ```python
+            from operator import attrgetter
+
+            experiment = attrgetter("config")
+            runner = ExpRunner([{"seed": 7}, {"seed": 8}], "./results")
+            summary = runner.run(experiment, mode="process_pool", workers=2)
+            ```
         """
         records: list[dict[str, Any]] = []
         with ProcessPoolExecutor(max_workers=workers) as executor:
@@ -831,6 +940,15 @@ class ExpRunner:
 
         Side Effects:
             启动本地进程；``prefer="processes"``，因此不依赖线程安全的全局状态。
+
+        Examples:
+            ```python
+            from operator import attrgetter
+
+            experiment = attrgetter("config")
+            runner = ExpRunner([{"seed": 7}, {"seed": 8}], "./results")
+            summary = runner.run(experiment, mode="joblib", workers=2)
+            ```
         """
         try:
             return Parallel(n_jobs=workers, prefer="processes")(
@@ -878,6 +996,15 @@ class ExpRunner:
         Side Effects:
             持续用 psutil 采样系统 CPU；等待条件不满足时短暂休眠，直到队列
             清空且无在途任务；子进程异常同样被转成失败记录。
+
+        Examples:
+            ```python
+            from operator import attrgetter
+
+            experiment = attrgetter("config")
+            runner = ExpRunner([{"seed": 7}, {"seed": 8}], "./results")
+            summary = runner.run(experiment, mode="dynamic", workers=2)
+            ```
         """
         pending = deque(self.configs)
         in_flight: dict[Any, dict[str, Any]] = {}
@@ -943,6 +1070,13 @@ class ExpRunner:
         Notes:
             纯统计，不读写文件；``total`` 由调用方给出，因此记录缺失时
             各状态计数之和可能小于 ``total``。
+
+        Examples:
+            >>> from tempfile import TemporaryDirectory
+            >>> with TemporaryDirectory() as root:
+            ...     runner = ExpRunner([], root)
+            ...     print(runner._summarize([{"status": "failed"}], 1, 0.5).failed)
+            1
         """
         succeeded = sum(1 for record in records if record.get("status") == RUN_STATUS_SUCCEEDED)
         failed = sum(1 for record in records if record.get("status") == RUN_STATUS_FAILED)
