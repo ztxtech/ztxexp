@@ -1,0 +1,13 @@
+# Default owner for everything in the repository.
+* @ztxtech
+
+# GitHub automation, collaboration configuration and docs
+/.github/ @ztxtech
+/docs_src/ @ztxtech
+/mkdocs.yml @ztxtech
+/README.md @ztxtech
+
+# Library code, scripts and tests
+/ztxexp/ @ztxtech
+/scripts/ @ztxtech
+/tests/ @ztxtech

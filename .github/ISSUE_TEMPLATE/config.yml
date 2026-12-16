@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Usage questions and ideas
+    url: https://github.com/ztxtech/ztxexp/discussions
+    about: Ask usage questions and discuss experiment workflows in GitHub Discussions.
+  - name: Report a security vulnerability
+    url: https://github.com/ztxtech/ztxexp/security/advisories/new
+    about: Report vulnerabilities privately to the maintainers. Do not open a public issue.

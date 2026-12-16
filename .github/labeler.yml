@@ -1,0 +1,37 @@
+docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - docs_src/**
+          - README.md
+          - CHANGELOG.md
+          - CONTRIBUTING.md
+          - SECURITY.md
+          - .github/CODE_OF_CONDUCT.md
+          - .github/SUPPORT.md
+          - mkdocs.yml
+          - docs-requirements.txt
+          - .readthedocs.yaml
+          - mk.sh
+
+tests:
+  - changed-files:
+      - any-glob-to-any-file:
+          - tests/**
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**
+
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - pyproject.toml
+          - requirements.txt
+          - docs-requirements.txt
+          - .github/dependabot.yml
+
+examples:
+  - changed-files:
+      - any-glob-to-any-file:
+          - examples/**
