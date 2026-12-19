@@ -1,0 +1,75 @@
+title: "[Show and tell]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share a project, workflow or experiment built with ztxexp. Search existing discussions first, and explain how others can understand or reproduce your work.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which area of ztxexp does this showcase relate to?
+      options:
+        - Installation and environment
+        - Experiment configuration
+        - Resume and checkpoints
+        - Metrics and comparisons
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-was-built
+    attributes:
+      label: What was built
+      description: Describe the tool, template, workflow or experiment and what it does.
+    validations:
+      required: true
+  - type: textarea
+    id: method
+    attributes:
+      label: Method and assumptions
+      description: Explain how it works, which assumptions it makes and any known limitations.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Representative result or takeaway
+      description: Share a result, metric or lesson that shows what others can learn from this work.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Provide the config, command, link or steps needed to reproduce or adapt this work.
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Public link
+      description: Link to a public repository, notebook, write-up or discussion with full details.
+      placeholder: "https://github.com/..."
+    validations:
+      required: false
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the ztxexp version, Python version, operating system and any relevant hardware or dependency versions.
+      placeholder: "ztxexp 1.1.1, Python 3.12, CUDA 12.4"
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing discussions and did not find a similar showcase.
+          required: true
+        - label: I have permission to share the linked project, configuration and results.
+          required: true
+        - label: I removed credentials, tokens and private experiment data from this post and linked resources.
+          required: true
