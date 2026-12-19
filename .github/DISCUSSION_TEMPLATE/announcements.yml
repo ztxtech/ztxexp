@@ -1,0 +1,63 @@
+title: "[Announcement]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Publish an announcement about ztxexp releases, roadmap changes or community updates. State what changed and what readers need to do.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which area of ztxexp does this announcement affect?
+      options:
+        - Installation and environment
+        - Experiment configuration
+        - Resume and checkpoints
+        - Metrics and comparisons
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What is being announced and why does it matter?
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact and required action
+      description: Who is affected and what readers should do? Write "None" if no action is required.
+    validations:
+      required: true
+  - type: input
+    id: status
+    attributes:
+      label: Status
+      description: Current status, such as planned, in progress, released or deprecated.
+      placeholder: "Released"
+    validations:
+      required: true
+  - type: textarea
+    id: next-steps
+    attributes:
+      label: Next steps
+      description: What happens next, and when? Write "None" if there are no next steps.
+    validations:
+      required: false
+  - type: textarea
+    id: links
+    attributes:
+      label: Links
+      description: Link related releases, documentation, issues or discussions.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: This post is ready for public release and contains no credentials, tokens or private experiment data.
+          required: true
