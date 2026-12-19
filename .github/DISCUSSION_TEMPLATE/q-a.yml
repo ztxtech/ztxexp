@@ -1,0 +1,67 @@
+title: "[Q&A]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ask a question about using ztxexp. Search existing discussions and issues first.
+
+        If you have a reproducible defect, open a [bug report](https://github.com/ztxtech/ztxexp/issues/new/choose) instead. Report security vulnerabilities through [private vulnerability reporting](https://github.com/ztxtech/ztxexp/security/advisories/new); do not post them here.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which area of ztxexp does your question relate to?
+      options:
+        - Installation and environment
+        - Experiment configuration
+        - Resume and checkpoints
+        - Metrics and comparisons
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What are you trying to achieve with ztxexp?
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Exact behavior or error
+      description: What happens now, what did you expect instead, and what exact error or output did you see?
+    validations:
+      required: true
+  - type: textarea
+    id: minimal-example
+    attributes:
+      label: Minimal example or command
+      description: Provide the smallest config, command or code snippet that shows the situation.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you tried?
+      description: Describe the steps, workarounds or checks you have already tried.
+    validations:
+      required: false
+  - type: textarea
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include the ztxexp version, Python version, operating system and any relevant dependency versions.
+      placeholder: "ztxexp 1.1.1, Python 3.12, macOS 15"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing discussions and issues and did not find an answer.
+          required: true
+        - label: This post contains no credentials, tokens or private experiment data.
+          required: true

@@ -1,0 +1,59 @@
+title: "[General]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start a general discussion about ztxexp, experiment workflows or the project. Search existing discussions and issues first.
+
+        For usage questions, use [Q&A](https://github.com/ztxtech/ztxexp/discussions/categories/q-a). Report reproducible defects through the [bug report templates](https://github.com/ztxtech/ztxexp/issues/new/choose).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which area of ztxexp does this topic relate to?
+      options:
+        - Installation and environment
+        - Experiment configuration
+        - Resume and checkpoints
+        - Metrics and comparisons
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: topic
+    attributes:
+      label: Topic
+      description: What would you like to discuss?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Add the background, constraints and details needed to understand the topic.
+    validations:
+      required: true
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Feedback requested
+      description: What feedback, input or decision are you looking for?
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: Link related issues, discussions, documentation or examples.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing discussions and issues and did not find the same topic.
+          required: true
+        - label: This post contains no credentials, tokens or private experiment data.
+          required: true
