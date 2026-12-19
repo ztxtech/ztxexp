@@ -1,0 +1,66 @@
+title: "[Idea]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Propose an improvement or new capability for ztxexp. Describe the problem before the solution, and search existing discussions and issues first.
+
+        For usage questions, use [Q&A](https://github.com/ztxtech/ztxexp/discussions/categories/q-a). Report reproducible defects through the [bug report templates](https://github.com/ztxtech/ztxexp/issues/new/choose).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which area of ztxexp would this idea improve?
+      options:
+        - Installation and environment
+        - Experiment configuration
+        - Resume and checkpoints
+        - Metrics and comparisons
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or opportunity
+      description: What experiment workflow is difficult, missing or worth improving?
+    validations:
+      required: true
+  - type: textarea
+    id: desired-outcome
+    attributes:
+      label: Desired user outcome
+      description: What should users be able to do once this idea is implemented?
+    validations:
+      required: true
+  - type: textarea
+    id: example-workflow
+    attributes:
+      label: Example workflow
+      description: Show how this would look in a config, command or experiment workflow.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and tradeoffs
+      description: Describe workarounds, other designs and the tradeoffs you see.
+    validations:
+      required: false
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: Link related issues, discussions, documentation or papers.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing discussions and issues and did not find the same idea.
+          required: true
+        - label: This post contains no credentials, tokens or private experiment data.
+          required: true
